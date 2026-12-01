@@ -12,6 +12,7 @@ import type {
   FavoritesDoc,
   Folder,
   HistoryEntry,
+  HistoryPage,
   HistoryStats,
   Host,
   HostInput,
@@ -123,6 +124,9 @@ export const api = {
   // ---------- 历史 ----------
   listHistory: (keyword: string, limit: number) =>
     call<HistoryEntry[]>("ListHistory", keyword, limit),
+  /** 分页读取历史；offset 以"匹配 keyword 的条目"计数，供滚动加载使用。 */
+  listHistoryPage: (keyword: string, offset: number, limit: number) =>
+    call<HistoryPage>("ListHistoryPage", keyword, offset, limit),
   recordCommand: (input: {
     session_id: string;
     command: string;

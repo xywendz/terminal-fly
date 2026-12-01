@@ -38,7 +38,17 @@ function fitActive() {
   panes.value[props.activeId]?.fit();
 }
 
-defineExpose({ sendCommand, fitActive });
+/**
+ * 让所有已挂载的终端重新适配尺寸。
+ *
+ * 侧边栏调宽/折叠后，隐藏标签页的容器尺寸也变了；只 fit 当前活动页的话，
+ * 切回去时那一页仍停留在旧列数上。
+ */
+function fitAll() {
+  for (const pane of Object.values(panes.value)) pane?.fit();
+}
+
+defineExpose({ sendCommand, fitActive, fitAll });
 </script>
 
 <template>

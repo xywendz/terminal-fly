@@ -30,6 +30,8 @@ const paths: Record<string, string[]> = {
   refresh: ["M20 12a8 8 0 10-2.6 5.9", "M20.5 5.5V11h-5.5"],
   "chevron-right": ["M9.5 6l6 6-6 6"],
   "chevron-down": ["M6 9.5l6 6 6-6"],
+  "chevron-left": ["M14.5 6l-6 6 6 6"],
+  "panel-left": ["M3.5 5.5h17v13h-17z", "M9 5.5v13"],
   play: ["M7.5 5l11 7-11 7z"],
   copy: ["M9 9h10.5v10.5H9z", "M5 15V4.5h10.5"],
   shield: ["M12 3l7.5 3v6c0 4.2-3.1 7.4-7.5 9-4.4-1.6-7.5-4.8-7.5-9V6z"],

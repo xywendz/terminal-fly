@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { api, EVENTS, onEvent, requestUpdateCheck, toAppError } from "./api/client";
 import type {
@@ -26,11 +26,173 @@ import { clearTerminalHandlers, dispatchTerminalData } from "./runtime/terminalB
 import { confirmAction } from "./stores/confirm";
 import { useToastStore } from "./stores/toast";
 import { useWorkspaceStore } from "./stores/workspace";
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_RAIL_WIDTH,
+  clampSidebarWidth,
+  readStoredCollapsed,
+  readStoredWidth,
+  storeCollapsed,
+  storeWidth,
+} from "./utils/sidebarLayout";
 
 const ws = useWorkspaceStore();
 const toast = useToastStore();
 
 const tabs = ref<InstanceType<typeof TerminalTabs> | null>(null);
+
+// ---------- 侧边栏布局（折叠 + 调宽） ----------
+const sidebarCollapsed = ref(readStoredCollapsed());
+const sidebarWidth = ref(readStoredWidth());
+const sidebarResizing = ref(false);
+/**
+ * 拖拽期间的临时宽度。只影响样式，不写回 sidebarWidth，
+ * 这样 xterm 不会在每一帧都重新 fit——否则拖动会明显卡顿。
+ */
+const dragWidth = ref(sidebarWidth.value);
+
+const sidebarStyle = computed(() => ({
+  width: `${sidebarCollapsed.value ? SIDEBAR_RAIL_WIDTH : dragWidth.value}px`,
+}));
+
+// ---------- 右侧面板（收藏 / 历史） ----------
+// 参考 db-fly：工具栏右侧按钮切换一个与主工作区并排的侧栏，
+// 收藏/历史不再占据整个主区域，终端或传输始终留在左侧。
+type RightPanel = "none" | "favorites" | "history";
+const rightPanel = ref<RightPanel>("none");
+const rightWidth = ref(400);
+const rightDragWidth = ref(rightWidth.value);
+const rightResizing = ref(false);
+
+const rightPanelStyle = computed(() => ({ width: `${rightDragWidth.value}px` }));
+
+function clampRightWidth(width: number): number {
+  const max = Math.max(320, window.innerWidth - 360);
+  return Math.max(320, Math.min(560, width, max));
+}
+
+function toggleRightPanel(which: Exclude<RightPanel, "none">) {
+  rightPanel.value = rightPanel.value === which ? "none" : which;
+  rightDragWidth.value = rightWidth.value;
+  nextTick(() => tabs.value?.fitAll());
+}
+
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value;
+  storeCollapsed(sidebarCollapsed.value);
+  // 折叠/展开会改变终端可用宽度，等布局落地后再 fit。
+  nextTick(() => tabs.value?.fitAll());
+}
+
+/** 双击拖柄恢复默认宽度。 */
+function resetSidebarWidth() {
+  dragWidth.value = clampSidebarWidth(SIDEBAR_DEFAULT_WIDTH, window.innerWidth);
+  sidebarWidth.value = dragWidth.value;
+  storeWidth(sidebarWidth.value);
+  nextTick(() => tabs.value?.fitAll());
+}
+
+let dragStartX = 0;
+let dragStartWidth = 0;
+
+function onResizeStart(event: PointerEvent) {
+  if (sidebarCollapsed.value) return;
+  if (event.button !== 0) return;
+  event.preventDefault();
+  dragStartX = event.clientX;
+  dragStartWidth = sidebarWidth.value;
+  sidebarResizing.value = true;
+  dragWidth.value = dragStartWidth;
+  document.body.classList.add("is-resizing-sidebar");
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  window.addEventListener("pointermove", onResizeMove);
+  window.addEventListener("pointerup", onResizeEnd);
+  window.addEventListener("pointercancel", onResizeEnd);
+}
+
+function onResizeMove(event: PointerEvent) {
+  if (!sidebarResizing.value) return;
+  const next = dragStartWidth + (event.clientX - dragStartX);
+  dragWidth.value = clampSidebarWidth(next, window.innerWidth);
+}
+
+function onResizeEnd() {
+  window.removeEventListener("pointermove", onResizeMove);
+  window.removeEventListener("pointerup", onResizeEnd);
+  window.removeEventListener("pointercancel", onResizeEnd);
+  if (!sidebarResizing.value) return;
+  sidebarResizing.value = false;
+  document.body.classList.remove("is-resizing-sidebar");
+  // 松手才正式提交宽度并让终端重新计算列数。
+  sidebarWidth.value = dragWidth.value;
+  storeWidth(sidebarWidth.value);
+  nextTick(() => tabs.value?.fitAll());
+}
+
+// 右侧面板拖柄：面板在右边，向左拖动才变宽。
+let rightDragStartX = 0;
+let rightDragStartWidth = 0;
+
+function onRightResizeStart(event: PointerEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  rightDragStartX = event.clientX;
+  rightDragStartWidth = rightWidth.value;
+  rightResizing.value = true;
+  rightDragWidth.value = rightDragStartWidth;
+  document.body.classList.add("is-resizing-right");
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  window.addEventListener("pointermove", onRightResizeMove);
+  window.addEventListener("pointerup", onRightResizeEnd);
+  window.addEventListener("pointercancel", onRightResizeEnd);
+}
+
+function onRightResizeMove(event: PointerEvent) {
+  if (!rightResizing.value) return;
+  rightDragWidth.value = clampRightWidth(
+    rightDragStartWidth - (event.clientX - rightDragStartX),
+  );
+}
+
+function onRightResizeEnd() {
+  window.removeEventListener("pointermove", onRightResizeMove);
+  window.removeEventListener("pointerup", onRightResizeEnd);
+  window.removeEventListener("pointercancel", onRightResizeEnd);
+  if (!rightResizing.value) return;
+  rightResizing.value = false;
+  document.body.classList.remove("is-resizing-right");
+  rightWidth.value = rightDragWidth.value;
+  nextTick(() => tabs.value?.fitAll());
+}
+
+/** 双击拖柄恢复默认宽度。 */
+function resetRightWidth() {
+  rightDragWidth.value = clampRightWidth(400);
+  rightWidth.value = rightDragWidth.value;
+  nextTick(() => tabs.value?.fitAll());
+}
+
+/**
+ * 窗口变窄时把超限的宽度收回来，避免侧边栏挤压主区域。
+ * 拖拽期间不干预，否则会和 onResizeMove 抢着改宽度。
+ */
+function onWindowResize() {
+  let changed = false;
+  const clamped = clampSidebarWidth(sidebarWidth.value, window.innerWidth);
+  if (clamped !== sidebarWidth.value) {
+    sidebarWidth.value = clamped;
+    dragWidth.value = clamped;
+    storeWidth(clamped);
+    changed = true;
+  }
+  const clampedRight = clampRightWidth(rightWidth.value);
+  if (clampedRight !== rightWidth.value) {
+    rightWidth.value = clampedRight;
+    rightDragWidth.value = clampedRight;
+    changed = true;
+  }
+  if (changed) nextTick(() => tabs.value?.fitAll());
+}
 
 // ---------- 对话框状态 ----------
 const hostDialogOpen = ref(false);
@@ -96,11 +258,21 @@ onMounted(async () => {
   ];
 
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("resize", onWindowResize);
 });
 
 onBeforeUnmount(() => {
   offs.forEach((off) => off());
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("resize", onWindowResize);
+  window.removeEventListener("pointermove", onResizeMove);
+  window.removeEventListener("pointerup", onResizeEnd);
+  window.removeEventListener("pointercancel", onResizeEnd);
+  window.removeEventListener("pointermove", onRightResizeMove);
+  window.removeEventListener("pointerup", onRightResizeEnd);
+  window.removeEventListener("pointercancel", onRightResizeEnd);
+  document.body.classList.remove("is-resizing-sidebar");
+  document.body.classList.remove("is-resizing-right");
 });
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -203,6 +375,21 @@ function sendToTerminal(command: string, execute: boolean) {
 
 // ---------- 快捷键与命令面板 ----------
 function onGlobalKeydown(event: KeyboardEvent) {
+  // Alt+F / Alt+H 与 db-fly 一致：切换右侧收藏 / 历史面板。
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    const key = event.key.toLowerCase();
+    if (key === "f") {
+      event.preventDefault();
+      toggleRightPanel("favorites");
+      return;
+    }
+    if (key === "h") {
+      event.preventDefault();
+      toggleRightPanel("history");
+      return;
+    }
+  }
+
   const mod = event.ctrlKey || event.metaKey;
   if (!mod) return;
 
@@ -226,6 +413,12 @@ function onGlobalKeydown(event: KeyboardEvent) {
   if (event.key.toLowerCase() === "t") {
     event.preventDefault();
     openNewHost();
+    return;
+  }
+  // Ctrl+B 切换侧边栏，和主流编辑器一致。
+  if (event.key.toLowerCase() === "b") {
+    event.preventDefault();
+    toggleSidebar();
   }
 }
 
@@ -268,6 +461,37 @@ const statusText = computed(() => {
 
 <template>
   <div class="app">
+    <!-- 全局工具栏：右侧按钮切换收藏 / 历史侧栏，设置也从这里打开。 -->
+    <header class="toolbar">
+      <div class="toolbar__brand">
+        <Icon name="terminal" :size="15" />
+        <strong>terminal-fly</strong>
+      </div>
+      <span class="toolbar__sep" />
+      <span class="toolbar__meta faint">{{ ws.hosts.length }} 台主机 · {{ ws.sessions.length }} 个会话</span>
+      <div class="toolbar__spacer" />
+      <button
+        class="toolbar__btn"
+        :class="{ 'toolbar__btn--active': rightPanel === 'favorites' }"
+        title="收藏面板 (Alt+F)"
+        @click="toggleRightPanel('favorites')"
+      >
+        <Icon name="star" :size="14" /> 收藏
+      </button>
+      <button
+        class="toolbar__btn"
+        :class="{ 'toolbar__btn--active': rightPanel === 'history' }"
+        title="历史面板 (Alt+H)"
+        @click="toggleRightPanel('history')"
+      >
+        <Icon name="history" :size="14" /> 历史
+      </button>
+      <span class="toolbar__sep" />
+      <button class="toolbar__btn toolbar__btn--icon" title="设置 (Ctrl+,)" @click="settingsOpen = true">
+        <Icon name="settings" :size="15" />
+      </button>
+    </header>
+
     <div class="app__body">
       <Sidebar
         :groups="ws.groupedHosts"
@@ -276,16 +500,30 @@ const statusText = computed(() => {
         :view="ws.view"
         :filter="ws.hostFilter"
         :version="ws.info?.version ?? 'dev'"
+        :rail="sidebarCollapsed"
+        :style="sidebarStyle"
         @connect="connect"
         @edit="openEditHost"
         @remove="removeHost"
         @new-host="openNewHost"
         @new-host-in-group="openNewHostInGroup"
+        @toggle-collapse="toggleSidebar"
         @update:filter="ws.hostFilter = $event"
         @update:view="ws.view = $event"
         @open-keys="keyDialogOpen = true"
-        @open-settings="settingsOpen = true"
       />
+
+      <!-- 拖拽调宽手柄；折叠时隐藏，双击恢复默认宽度。 -->
+      <div
+        v-show="!sidebarCollapsed"
+        class="sidebar-resizer"
+        :class="{ 'sidebar-resizer--active': sidebarResizing }"
+        title="拖动调整侧边栏宽度，双击恢复默认"
+        @pointerdown="onResizeStart"
+        @dblclick="resetSidebarWidth"
+      >
+        <span class="sidebar-resizer__line" />
+      </div>
 
       <main class="app__main">
         <TerminalTabs
@@ -298,27 +536,42 @@ const statusText = computed(() => {
           @close="closeSession"
           @create="openNewHost"
         />
-        <FavoritesPanel
-          v-if="ws.view === 'favorites'"
-          :preferences="preferences"
-          :has-session="hasSession"
-          :active="ws.view === 'favorites'"
-          @send="sendToTerminal"
-        />
-        <HistoryPanel
-          v-else-if="ws.view === 'history'"
-          :has-session="hasSession"
-          :active="ws.view === 'history'"
-          @send="sendToTerminal"
-        />
         <TransferPanel
-          v-else-if="ws.view === 'transfer'"
+          v-if="ws.view === 'transfer'"
           :sessions="ws.sessions"
           :active-session-id="ws.activeSessionId"
           :preferences="preferences"
           :active="ws.view === 'transfer'"
         />
       </main>
+
+      <!-- 收藏 / 历史作为右侧面板与主工作区分栏显示，不再占满主区域。 -->
+      <template v-if="rightPanel !== 'none'">
+        <div
+          class="right-splitter"
+          :class="{ 'right-splitter--active': rightResizing }"
+          title="拖动调整宽度，双击恢复默认"
+          @pointerdown="onRightResizeStart"
+          @dblclick="resetRightWidth"
+        >
+          <span class="right-splitter__line" />
+        </div>
+        <aside class="right-panel" :style="rightPanelStyle">
+          <HistoryPanel
+            v-if="rightPanel === 'history'"
+            :has-session="hasSession"
+            :active="true"
+            @send="sendToTerminal"
+          />
+          <FavoritesPanel
+            v-else
+            :preferences="preferences"
+            :has-session="hasSession"
+            :active="true"
+            @send="sendToTerminal"
+          />
+        </aside>
+      </template>
     </div>
 
     <footer class="statusbar">
@@ -428,6 +681,171 @@ const statusText = computed(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/* ---------- 顶部工具栏 ---------- */
+.toolbar {
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.toolbar__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.toolbar__brand strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.toolbar__sep {
+  width: 1px;
+  height: 16px;
+  flex-shrink: 0;
+  background: var(--border);
+}
+
+.toolbar__meta {
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.toolbar__spacer {
+  flex: 1;
+}
+
+.toolbar__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.toolbar__btn:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.toolbar__btn--active,
+.toolbar__btn--active:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.toolbar__btn--icon {
+  width: 28px;
+  padding: 0;
+}
+
+.toolbar__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 右侧面板拖柄与主区域共享同一套视觉，不额外占用布局宽度。 */
+.right-splitter {
+  position: relative;
+  z-index: 5;
+  width: 7px;
+  margin-left: -4px;
+  margin-right: -3px;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.right-splitter__line {
+  width: 1px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.right-splitter:hover .right-splitter__line,
+.right-splitter--active .right-splitter__line {
+  background: var(--accent);
+  width: 2px;
+}
+
+:global(body.is-resizing-right) {
+  cursor: col-resize;
+  user-select: none;
+}
+
+:global(body.is-resizing-right) * {
+  cursor: col-resize !important;
+}
+
+.right-panel {
+  flex-shrink: 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+/*
+ * 拖拽手柄叠在侧边栏右边缘上（负边距抵消自身宽度），
+ * 这样它不占布局宽度，也不影响 --border 的视觉位置。
+ */
+.sidebar-resizer {
+  position: relative;
+  z-index: 5;
+  width: 7px;
+  margin-left: -4px;
+  margin-right: -3px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  touch-action: none;
+}
+
+.sidebar-resizer__line {
+  width: 1px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.sidebar-resizer:hover .sidebar-resizer__line,
+.sidebar-resizer--active .sidebar-resizer__line {
+  background: var(--accent);
+  width: 2px;
+}
+
+/* 拖拽过程中全局禁选，光标保持为列宽调整样式。 */
+:global(body.is-resizing-sidebar) {
+  cursor: col-resize;
+  user-select: none;
+}
+
+:global(body.is-resizing-sidebar) * {
+  cursor: col-resize !important;
 }
 
 .statusbar {

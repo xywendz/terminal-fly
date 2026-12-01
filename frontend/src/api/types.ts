@@ -144,6 +144,14 @@ export interface HistoryStats {
   hosts: number;
 }
 
+/** 命令历史的一页，用于滚动加载。 */
+export interface HistoryPage {
+  items: HistoryEntry[];
+  /** 匹配关键字后的全量条数，不只是本页。 */
+  total: number;
+  has_more: boolean;
+}
+
 export interface SessionInfo {
   id: string;
   host_id: string;

@@ -10,6 +10,7 @@ import (
 	"embed"
 	"io/fs"
 	"log"
+	"net/http"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -42,6 +43,19 @@ type emitter struct{ wailsApp *application.App }
 
 func (e emitter) Emit(name string, data ...any) { e.wailsApp.Event.Emit(name, data...) }
 
+// noCacheAssets 强制 WebView 不缓存内嵌资源。
+//
+// 前端产物虽然带内容哈希文件名，但 index.html 本身没有；一旦 WebView2
+// 缓存了旧 index.html，就会引用已被新构建淘汰的旧 bundle——表现为
+// "升级后界面还是老样子"。资源全部来自本地嵌入 FS，禁用缓存没有任何
+// 性能代价，却能保证每次启动跑的都是本 exe 内嵌的那一版。
+func noCacheAssets(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	core, err := app.New(app.Options{Version: bridge.Version})
 	if err != nil {
@@ -56,7 +70,12 @@ func main() {
 			bridge.NewService(core, bridge.Version),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.BundledAssetFileServer(assetFS()),
+			Handler:    application.BundledAssetFileServer(assetFS()),
+			Middleware: noCacheAssets,
+		},
+		Windows: application.WindowsOptions{
+			// DIAG: 端到端验证用，交付前移除。
+			AdditionalBrowserArgs: []string{"--remote-debugging-port=9223"},
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,

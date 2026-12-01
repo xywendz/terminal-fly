@@ -15,27 +15,60 @@ type RecordInput struct {
 }
 
 // ListHistory 返回命令历史（最新在前），keyword 为空时不过滤。
+//
+// 仅返回条目列表，供内部调用方使用；需要分页信息请用 ListHistoryPage。
 func (a *App) ListHistory(keyword string, limit int) ([]domain.HistoryEntry, error) {
-	items, err := a.hist.Load()
+	page, err := a.ListHistoryPage(keyword, 0, limit)
 	if err != nil {
 		return nil, err
 	}
+	return page.Items, nil
+}
+
+// ListHistoryPage 按 offset/limit 返回一页命令历史（最新在前）。
+//
+// 分页在**过滤之后**进行，offset 以"匹配 keyword 的条目"为单位计数，
+// 这样前端滚动加载翻页时不会因为关键字过滤而漏条目或重复条目。
+// HasMore 表示是否还存在下一页；Total 是全量匹配数。
+func (a *App) ListHistoryPage(keyword string, offset, limit int) (HistoryPage, error) {
+	items, err := a.hist.Load()
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = DefaultHistoryPageSize
+	}
+
 	kw := strings.ToLower(strings.TrimSpace(keyword))
-	out := make([]domain.HistoryEntry, 0, len(items))
+	// 先筛出全部匹配项，再做切片。历史文件量级在万条以内，这样写最直白，
+	// 也便于准确给出 Total / HasMore。
+	matches := make([]domain.HistoryEntry, 0, len(items))
 	for _, e := range items {
 		if kw != "" {
 			if !strings.Contains(strings.ToLower(e.Command), kw) &&
-				!strings.Contains(strings.ToLower(e.HostName), kw) {
+				!strings.Contains(strings.ToLower(e.HostName), kw) &&
+				!strings.Contains(strings.ToLower(e.HostID), kw) {
 				continue
 			}
 		}
-		out = append(out, e)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
+		matches = append(matches, e)
 	}
-	return out, nil
+
+	total := len(matches)
+	if offset >= total {
+		return HistoryPage{Items: []domain.HistoryEntry{}, Total: total}, nil
+	}
+	end := min(offset+limit, total)
+	page := make([]domain.HistoryEntry, end-offset)
+	copy(page, matches[offset:end])
+	return HistoryPage{Items: page, Total: total, HasMore: end < total}, nil
 }
+
+// DefaultHistoryPageSize 是未指定 limit 时的默认页大小。
+const DefaultHistoryPageSize = 200
 
 // RecordCommand 追加一条命令历史。
 //
@@ -134,6 +167,15 @@ func (a *App) ClearHistory() error {
 }
 
 // HistoryStats 是历史统计，用于侧边栏展示。
+// HistoryPage 是命令历史的一页结果。
+type HistoryPage struct {
+	Items []domain.HistoryEntry `json:"items"`
+	// Total 是匹配 keyword 的全量条数（不只是本页）。
+	Total int `json:"total"`
+	// HasMore 表示 offset+len(Items) 之后是否还有条目。
+	HasMore bool `json:"has_more"`
+}
+
 type HistoryStats struct {
 	Total   int `json:"total"`
 	Today   int `json:"today"`

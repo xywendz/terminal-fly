@@ -16,6 +16,11 @@ const props = defineProps<{
   view: MainView;
   filter: string;
   version: string;
+  /**
+   * 整个侧边栏是否折叠成图标条。
+   * 注意与下面 `collapsed`（单个分组是否折叠）区分开。
+   */
+  rail?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -24,10 +29,10 @@ const emit = defineEmits<{
   remove: [host: Host];
   newHost: [];
   newHostInGroup: [group: string];
+  toggleCollapse: [];
   "update:filter": [value: string];
   "update:view": [view: MainView];
   openKeys: [];
-  openSettings: [];
 }>();
 
 const collapsed = ref<Set<string>>(new Set());
@@ -46,14 +51,13 @@ function connectedCount(hostId: string) {
   return props.sessions.filter((s) => s.host_id === hostId && s.status === "active").length;
 }
 
+// 收藏 / 历史已迁到顶部工具栏，作为右侧面板切换；这里只保留主视图。
 const navItems: { key: MainView; label: string; icon: string; hint: string }[] = [
   { key: "terminal", label: "终端", icon: "terminal", hint: "终端标签页" },
-  { key: "favorites", label: "收藏", icon: "star", hint: "命令收藏夹" },
-  { key: "history", label: "历史", icon: "history", hint: "命令历史" },
   { key: "transfer", label: "传输", icon: "upload", hint: "SCP / SFTP / lrzsz" },
 ];
 
-/** 活跃会话数：在收藏/历史/传输视图下也能看到还有几个终端在跑。 */
+/** 活跃会话数：在传输视图下也能看到还有几个终端在跑。 */
 const activeSessions = computed(
   () => props.sessions.filter((s) => s.status === "active").length,
 );
@@ -192,7 +196,51 @@ function menuToggle(group: string) {
 </script>
 
 <template>
-  <aside class="sidebar">
+  <aside class="sidebar" :class="{ 'sidebar--rail': props.rail }">
+    <!-- 折叠态：只留图标条，主机列表整体隐藏。 -->
+    <template v-if="props.rail">
+      <div class="rail">
+        <button
+          class="rail__btn rail__btn--brand"
+          title="展开侧边栏 (Ctrl+B)"
+          @click="emit('toggleCollapse')"
+        >
+          <Icon name="terminal" :size="17" :stroke="2" />
+        </button>
+
+        <button class="rail__btn" title="新建主机 (Ctrl+T)" @click="emit('newHost')">
+          <Icon name="plus" :size="15" :stroke="2.1" />
+        </button>
+
+        <div class="rail__sep" />
+
+        <button
+          v-for="item in navItems"
+          :key="item.key"
+          class="rail__btn"
+          :class="{ 'rail__btn--active': props.view === item.key }"
+          :title="navTitle(item)"
+          @click="emit('update:view', item.key)"
+        >
+          <Icon :name="item.icon" :size="16" />
+          <span
+            v-if="item.key === 'terminal' && activeSessions > 0"
+            class="rail__badge"
+          >{{ activeSessions }}</span>
+        </button>
+
+        <div class="spacer" />
+
+        <button class="rail__btn" title="密钥管理" @click="emit('openKeys')">
+          <Icon name="key" :size="15" />
+        </button>
+        <button class="rail__btn rail__btn--expand" title="展开侧边栏 (Ctrl+B)" @click="emit('toggleCollapse')">
+          <Icon name="panel-left" :size="15" />
+        </button>
+      </div>
+    </template>
+
+    <template v-else>
     <header class="sidebar__brand">
       <div class="sidebar__logo">
         <Icon name="terminal" :size="17" :stroke="2" />
@@ -205,13 +253,17 @@ function menuToggle(group: string) {
         <button class="icon-btn" title="密钥管理" @click="emit('openKeys')">
           <Icon name="key" :size="15" />
         </button>
-        <button class="icon-btn" title="设置 (Ctrl+,)" @click="emit('openSettings')">
-          <Icon name="settings" :size="15" />
-        </button>
       </div>
-      <button class="sidebar__new" title="新建主机 (Ctrl+T)" @click="emit('newHost')">
-        <Icon name="plus" :size="15" :stroke="2.1" />
-      </button>
+        <button class="sidebar__new" title="新建主机 (Ctrl+T)" @click="emit('newHost')">
+          <Icon name="plus" :size="15" :stroke="2.1" />
+        </button>
+        <button
+          class="icon-btn sidebar__collapse"
+          title="折叠侧边栏 (Ctrl+B)"
+          @click="emit('toggleCollapse')"
+        >
+          <Icon name="panel-left" :size="15" />
+        </button>
     </header>
 
     <div class="sidebar__search">
@@ -317,7 +369,7 @@ function menuToggle(group: string) {
       </section>
     </div>
 
-    <!-- 底部导航只承载"切换主视图"，打开弹窗类动作已上移到品牌头部。 -->
+    <!-- 底部导航只承载"切换主视图"；收藏/历史在工具栏右侧，设置也在工具栏。 -->
     <nav class="sidebar__nav">
       <div class="nav-track" role="tablist" aria-label="主视图">
         <button
@@ -340,6 +392,9 @@ function menuToggle(group: string) {
           >
             {{ activeSessions }}
           </span>
+        </button>
+        <button class="nav-collapse" title="折叠侧边栏 (Ctrl+B)" @click="emit('toggleCollapse')">
+          <Icon name="chevron-left" :size="14" />
         </button>
       </div>
     </nav>
@@ -410,6 +465,7 @@ function menuToggle(group: string) {
         </button>
       </template>
     </Modal>
+    </template>
   </aside>
 </template>
 
@@ -417,11 +473,89 @@ function menuToggle(group: string) {
 .sidebar {
   display: flex;
   flex-direction: column;
+  /* 宽度由 App.vue 的 sidebarStyle 注入，这里只作兜底。 */
   width: 262px;
   flex-shrink: 0;
   background: var(--bg-elevated);
   border-right: 1px solid var(--border);
   min-height: 0;
+  overflow: hidden;
+}
+
+/* ---------- 折叠态图标条 ---------- */
+.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  padding: 11px 0 10px;
+  min-height: 0;
+}
+
+.rail__btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  color: var(--text-dim);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.rail__btn:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.rail__btn--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 顶端品牌按钮与底部展开按钮：用品牌色提示可点击。 */
+.rail__btn--brand {
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+
+.rail__btn--expand {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rail__btn--expand:hover {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.rail__sep {
+  width: 22px;
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.rail__badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
 }
 
 .sidebar__brand {
@@ -759,6 +893,34 @@ function menuToggle(group: string) {
   padding: 3px;
   border-radius: 10px;
   background: var(--panel-2);
+  align-items: stretch;
+}
+
+/*
+ * 折叠按钮独立于分段控件之外，视觉上是一条细缝里的图标，
+ * 不抢四个视图单元的注意力。
+ */
+.nav-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  color: var(--text-faint);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.nav-collapse:hover {
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.nav-collapse:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .nav-btn {

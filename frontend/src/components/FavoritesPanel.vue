@@ -25,9 +25,9 @@ const emit = defineEmits<{ send: [command: string, execute: boolean] }>();
 
 const toast = useToastStore();
 const doc = ref<FavoritesDoc>({ folders: [], commands: [] });
+// "*" 表示全部收藏，"" 表示未分类，其余为目录 ID。
 const selected = ref<string>("*");
 const keyword = ref("");
-const expanded = ref<Set<string>>(new Set());
 const loading = ref(false);
 
 const editorOpen = ref(false);
@@ -121,6 +121,26 @@ const uncategorizedCount = computed(
   () => doc.value.commands.filter((c) => !c.folder_id).length,
 );
 
+/** 目录树拍平为下拉项；缩进只体现层级，筛选仍按真实 folder_id。 */
+const folderOptions = computed(() => {
+  const out: { id: string; label: string }[] = [];
+  const walk = (nodes: FolderNode[], depth: number) => {
+    for (const node of nodes) {
+      out.push({
+        id: node.id,
+        label: `${"　".repeat(depth)}${node.name}（${node.count}）`,
+      });
+      walk(node.children, depth + 1);
+    }
+  };
+  walk(tree.value, 0);
+  return out;
+});
+
+const selectedFolder = computed(
+  () => doc.value.folders.find((f) => f.id === selected.value) ?? null,
+);
+
 const visibleCommands = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   return doc.value.commands.filter((cmd) => {
@@ -141,13 +161,6 @@ const selectedFolderName = computed(() => {
   if (selected.value === "") return "未分类";
   return doc.value.folders.find((f) => f.id === selected.value)?.name ?? "收藏";
 });
-
-function toggle(id: string) {
-  const next = new Set(expanded.value);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  expanded.value = next;
-}
 
 function openEditor(command?: Command) {
   editor.value = command ? toInput(command) : blankCommand();
@@ -191,7 +204,6 @@ async function createFolder() {
     folderDialogOpen.value = false;
     folderName.value = "";
     folderParent.value = "";
-    expanded.value.add(folder.parent_id || folder.id);
     await reload();
     selected.value = folder.id;
   } catch (err) {
@@ -277,106 +289,49 @@ async function copyCommand(cmd: Command) {
       <Icon name="star" :size="15" class="dim" />
       <span class="panel-title">命令收藏</span>
       <span class="chip">{{ doc.commands.length }}</span>
-      <div class="spacer" />
       <div class="fav__search">
         <Icon name="search" :size="13" />
         <input v-model="keyword" placeholder="搜索命令" spellcheck="false" />
       </div>
       <button
-        class="btn btn--sm"
+        class="icon-btn"
         title="重新读取收藏目录与命令（不会重载页面）"
         :disabled="loading"
         @click="reload"
       >
-        <Icon name="refresh" :size="13" /> 刷新
+        <Icon name="refresh" :size="13" />
       </button>
-      <button class="btn btn--primary btn--sm" @click="openEditor()">
-        <Icon name="plus" :size="13" /> 收藏命令
+      <button class="btn btn--primary btn--sm" title="收藏命令" @click="openEditor()">
+        <Icon name="plus" :size="13" /> 新建
       </button>
     </header>
 
+    <!-- 目录筛选改为下拉框，默认「全部收藏」；目录管理收成旁边的三个图标按钮。 -->
+    <div class="fav__filter">
+      <Icon name="folder" :size="13" class="dim" />
+      <select v-model="selected" class="fav__folder-select" title="按目录筛选">
+        <option value="*">全部收藏（{{ doc.commands.length }}）</option>
+        <option value="">未分类（{{ uncategorizedCount }}）</option>
+        <option v-for="opt in folderOptions" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
+      </select>
+      <button
+        class="icon-btn"
+        :title="selectedFolder ? '在所选目录下新建子目录' : '新建根目录'"
+        @click="openFolderDialog(selectedFolder?.id ?? '')"
+      >
+        <Icon name="folder-plus" :size="13" />
+      </button>
+      <template v-if="selectedFolder">
+        <button class="icon-btn" title="重命名目录" @click="openRenameFolder(selectedFolder)">
+          <Icon name="edit" :size="13" />
+        </button>
+        <button class="icon-btn icon-btn--danger" title="删除目录" @click="removeFolder(selectedFolder)">
+          <Icon name="trash" :size="13" />
+        </button>
+      </template>
+    </div>
+
     <div class="fav__body">
-      <aside class="fav__tree">
-        <div class="fav__tree-head">
-          <span>分类</span>
-          <div class="spacer" />
-          <button class="icon-btn" title="新建目录" @click="openFolderDialog()">
-            <Icon name="folder-plus" :size="13" />
-          </button>
-        </div>
-
-        <button class="tree-item" :class="{ 'tree-item--active': selected === '*' }" @click="selected = '*'">
-          <Icon name="star" :size="13" />
-          <span class="truncate">全部收藏</span>
-          <span class="tree-item__count">{{ doc.commands.length }}</span>
-        </button>
-        <button class="tree-item" :class="{ 'tree-item--active': selected === '' }" @click="selected = ''">
-          <Icon name="file" :size="13" />
-          <span class="truncate">未分类</span>
-          <span class="tree-item__count">{{ uncategorizedCount }}</span>
-        </button>
-
-        <div class="tree-sep" />
-
-        <template v-for="node in tree" :key="node.id">
-          <div class="tree-row">
-            <button
-              class="tree-toggle"
-              :class="{ 'tree-toggle--open': expanded.has(node.id) }"
-              @click="toggle(node.id)"
-            >
-              <Icon name="chevron-right" :size="11" />
-            </button>
-            <button
-              class="tree-item tree-item--folder"
-              :class="{ 'tree-item--active': selected === node.id }"
-              @click="selected = node.id"
-              @dblclick="toggle(node.id)"
-            >
-              <Icon name="folder" :size="13" />
-              <span class="truncate">{{ node.name }}</span>
-              <span class="tree-item__count">{{ node.count }}</span>
-            </button>
-            <div class="tree-actions">
-              <button class="icon-btn" title="新建子目录" @click.stop="openFolderDialog(node.id)">
-                <Icon name="plus" :size="11" />
-              </button>
-              <button class="icon-btn" title="重命名" @click.stop="openRenameFolder(node)">
-                <Icon name="edit" :size="11" />
-              </button>
-              <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeFolder(node)">
-                <Icon name="trash" :size="11" />
-              </button>
-            </div>
-          </div>
-
-          <template v-if="expanded.has(node.id)">
-            <div v-for="child in node.children" :key="child.id" class="tree-row tree-row--child">
-              <button
-                class="tree-item tree-item--folder"
-                :class="{ 'tree-item--active': selected === child.id }"
-                @click="selected = child.id"
-              >
-                <Icon name="folder" :size="13" />
-                <span class="truncate">{{ child.name }}</span>
-                <span class="tree-item__count">{{ child.count }}</span>
-              </button>
-              <div class="tree-actions">
-                <button class="icon-btn" title="新建子目录" @click.stop="openFolderDialog(child.id)">
-                  <Icon name="plus" :size="11" />
-                </button>
-                <button class="icon-btn" title="重命名" @click.stop="openRenameFolder(child)">
-                  <Icon name="edit" :size="11" />
-                </button>
-                <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeFolder(child)">
-                  <Icon name="trash" :size="11" />
-                </button>
-              </div>
-            </div>
-          </template>
-        </template>
-      </aside>
-
       <div class="fav__list">
         <div class="fav__list-head">
           <span class="dim">{{ selectedFolderName }}</span>
@@ -508,17 +463,28 @@ async function copyCommand(cmd: Command) {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* 与历史面板同理：不限制最小高度会被内容撑高，右栏无法滚动。 */
+  min-height: 0;
   background: var(--bg);
 }
 
-.spacer {
-  flex: 1;
+/* 右栏较窄，头部只留标题、数量、搜索和两个紧凑操作。 */
+.fav .panel-header {
+  gap: 6px;
+  padding: 9px 10px;
+}
+
+.fav .panel-header .icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .fav__search {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1;
+  min-width: 60px;
   padding: 0 8px;
   height: 28px;
   border-radius: var(--radius-sm);
@@ -531,12 +497,36 @@ async function copyCommand(cmd: Command) {
   border: none;
   background: none;
   padding: 0;
-  width: 150px;
+  width: 100%;
+  min-width: 0;
   font-size: 12px;
 }
 
 .fav__search input:focus {
   box-shadow: none;
+}
+
+/* 目录筛选行：下拉框占满剩余宽度，右侧三个图标管理当前目录。 */
+.fav__filter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.fav__folder-select {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.fav__filter .icon-btn {
+  width: 22px;
+  height: 22px;
 }
 
 .fav__body {
@@ -545,115 +535,12 @@ async function copyCommand(cmd: Command) {
   min-height: 0;
 }
 
-.fav__tree {
-  width: 208px;
-  flex-shrink: 0;
-  padding: 8px 6px;
-  overflow-y: auto;
-  border-right: 1px solid var(--border);
-  background: var(--bg-elevated);
-}
-
-.fav__tree-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 6px 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-faint);
-}
-
-.fav__tree-head .icon-btn {
-  width: 22px;
-  height: 22px;
-  margin-right: -2px;
-}
-
-.fav__tree .spacer {
-  flex: 1;
-}
-
-.tree-row {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-}
-
-.tree-row--child {
-  padding-left: 18px;
-}
-
-.tree-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 22px;
-  color: var(--text-faint);
-  transition: transform 0.12s ease;
-}
-
-.tree-toggle--open {
-  transform: rotate(90deg);
-}
-
-.tree-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  padding: 5px 7px;
-  border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  color: var(--text-dim);
-  text-align: left;
-}
-
-.tree-item:hover {
-  background: var(--panel-2);
-  color: var(--text);
-}
-
-.tree-item--active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.tree-item__count {
-  margin-left: auto;
-  font-size: 10.5px;
-  color: var(--text-faint);
-}
-
-.tree-actions {
-  display: none;
-  gap: 0;
-}
-
-.tree-row:hover .tree-actions {
-  display: flex;
-}
-
-.tree-actions .icon-btn {
-  width: 18px;
-  height: 18px;
-}
-
-.tree-sep {
-  height: 1px;
-  margin: 6px 8px;
-  background: var(--border);
-}
-
 .fav__list {
   flex: 1;
   overflow-y: auto;
-  padding: 10px 14px 16px;
+  padding: 8px 8px 12px;
   min-width: 0;
+  min-height: 0;
 }
 
 .fav__list-head {
@@ -667,8 +554,8 @@ async function copyCommand(cmd: Command) {
 .cmd {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 9px 12px;
+  gap: 6px;
+  padding: 7px 8px;
   margin-bottom: 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -719,8 +606,9 @@ async function copyCommand(cmd: Command) {
   flex-shrink: 0;
 }
 
+/* 窄栏里时间信息靠 title 查看，把横向空间让给命令本身。 */
 .cmd__time {
-  font-size: 11px;
+  display: none;
 }
 
 .cmd__actions {
@@ -735,8 +623,8 @@ async function copyCommand(cmd: Command) {
 }
 
 .cmd__actions .icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
 }
 
 .form {

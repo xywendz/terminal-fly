@@ -76,6 +76,15 @@ func (b *Bridge) ListHistory(keyword string, limit int) ([]domain.HistoryEntry, 
 	return items, nil
 }
 
+// ListHistoryPage 返回一页命令历史，供前端滚动加载。
+func (b *Bridge) ListHistoryPage(keyword string, offset, limit int) (app.HistoryPage, error) {
+	page, err := b.app.ListHistoryPage(keyword, offset, limit)
+	if err != nil {
+		return app.HistoryPage{}, fail(err)
+	}
+	return page, nil
+}
+
 // RecordCommand 记录一条命令历史。
 func (b *Bridge) RecordCommand(in app.RecordInput) (domain.HistoryEntry, error) {
 	entry, err := b.app.RecordCommand(in)
