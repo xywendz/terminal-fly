@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { useWorkspaceStore, type MainView } from "../stores/workspace";
 import type { Host, SessionInfo } from "../api/types";
@@ -23,6 +23,7 @@ const emit = defineEmits<{
   edit: [host: Host];
   remove: [host: Host];
   newHost: [];
+  newHostInGroup: [group: string];
   "update:filter": [value: string];
   "update:view": [view: MainView];
   openKeys: [];
@@ -119,6 +120,75 @@ async function submitGroup() {
     groupBusy.value = false;
   }
 }
+
+// ---------- 分组右键菜单 ----------
+// main.ts 的全局监听只 preventDefault（挡掉原生菜单里的"重新加载"），
+// 并没有 stopPropagation，所以这里的自定义 contextmenu 仍能正常收到事件。
+interface GroupMenuState {
+  group: string;
+  x: number;
+  y: number;
+}
+const groupMenu = ref<GroupMenuState | null>(null);
+const MENU_WIDTH = 176;
+const MENU_HEIGHT = 124;
+
+function openGroupMenu(event: MouseEvent, group: string) {
+  event.preventDefault();
+  groupMenu.value = {
+    group,
+    x: Math.max(4, Math.min(event.clientX, window.innerWidth - MENU_WIDTH - 4)),
+    y: Math.max(4, Math.min(event.clientY, window.innerHeight - MENU_HEIGHT - 4)),
+  };
+}
+
+function closeGroupMenu() {
+  groupMenu.value = null;
+}
+
+function onGlobalPointerDown(event: PointerEvent) {
+  if (groupMenu.value && !(event.target as Element)?.closest?.(".group-menu")) {
+    closeGroupMenu();
+  }
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") closeGroupMenu();
+}
+
+onMounted(() => {
+  window.addEventListener("pointerdown", onGlobalPointerDown, true);
+  window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("blur", closeGroupMenu);
+  window.addEventListener("resize", closeGroupMenu);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("pointerdown", onGlobalPointerDown, true);
+  window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("blur", closeGroupMenu);
+  window.removeEventListener("resize", closeGroupMenu);
+});
+
+function menuNewHost(group: string) {
+  closeGroupMenu();
+  emit("newHostInGroup", group);
+}
+
+function menuRename(group: string) {
+  closeGroupMenu();
+  openGroupDialog("rename", group);
+}
+
+function menuDelete(group: string) {
+  closeGroupMenu();
+  openGroupDialog("delete", group);
+}
+
+function menuToggle(group: string) {
+  closeGroupMenu();
+  toggleGroup(group);
+}
 </script>
 
 <template>
@@ -179,7 +249,7 @@ async function submitGroup() {
       </div>
 
       <section v-for="group in props.groups" :key="group.group" class="host-group">
-        <div class="host-group__head-row">
+        <div class="host-group__head-row" @contextmenu="openGroupMenu($event, group.group)">
           <button class="host-group__head" @click="toggleGroup(group.group)">
             <Icon
               :name="collapsed.has(group.group) ? 'chevron-right' : 'chevron-down'"
@@ -273,6 +343,33 @@ async function submitGroup() {
         </button>
       </div>
     </nav>
+
+    <Teleport to="body">
+      <div
+        v-if="groupMenu"
+        class="group-menu"
+        :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }"
+        role="menu"
+        @contextmenu.prevent
+      >
+        <button role="menuitem" @click="menuNewHost(groupMenu.group)">
+          <Icon name="plus" :size="13" /> 在此分组新建主机
+        </button>
+        <template v-if="groupMenu.group !== UNGROUPED">
+          <div class="group-menu__sep" />
+          <button role="menuitem" @click="menuRename(groupMenu.group)">
+            <Icon name="edit" :size="13" /> 重命名分组
+          </button>
+          <button role="menuitem" class="group-menu__danger" @click="menuDelete(groupMenu.group)">
+            <Icon name="trash" :size="13" /> 删除分组
+          </button>
+        </template>
+        <div class="group-menu__sep" />
+        <button role="menuitem" @click="menuToggle(groupMenu.group)">
+          <Icon name="chevron-down" :size="13" /> 折叠 / 展开
+        </button>
+      </div>
+    </Teleport>
 
     <Modal
       :open="groupDialogOpen"
@@ -488,15 +585,18 @@ async function submitGroup() {
   background: var(--panel-2);
 }
 
+/* 常驻显示：悬停才出现的话用户根本不知道分组可以重命名/删除。 */
 .host-group__tools {
-  display: none;
+  display: flex;
   align-items: center;
   gap: 0;
   padding-right: 2px;
+  opacity: 0.5;
+  transition: opacity 0.12s ease;
 }
 
 .host-group__head-row:hover .host-group__tools {
-  display: flex;
+  opacity: 1;
 }
 
 .host-group__tools .icon-btn {
@@ -516,6 +616,45 @@ async function submitGroup() {
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-dim);
+}
+
+.group-menu {
+  position: fixed;
+  z-index: 900;
+  width: 176px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+}
+
+.group-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: left;
+}
+
+.group-menu button:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.group-menu__danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.group-menu__sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
 }
 
 .host-group__count {

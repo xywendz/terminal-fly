@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { api, toAppError } from "../api/client";
 import type { AuthMethod, Host, HostDraft, KeyMeta, TestHostResult } from "../api/types";
+import { useToastStore } from "../stores/toast";
 import Icon from "./ui/Icon.vue";
 import Modal from "./ui/Modal.vue";
 
@@ -11,6 +12,8 @@ const props = defineProps<{
   host: Host | null;
   keys: KeyMeta[];
   groups: string[];
+  /** 从分组右键菜单进入时，预填新建主机的分组。 */
+  defaultGroup?: string;
 }>();
 
 const emit = defineEmits<{
@@ -18,7 +21,10 @@ const emit = defineEmits<{
   saved: [host: Host];
   deleted: [host: Host];
   manageKeys: [];
+  groupCreated: [groups: string[]];
 }>();
+
+const toast = useToastStore();
 
 /**
  * 删除按钮只回传已保存的原始记录。
@@ -44,6 +50,110 @@ const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<TestHostResult | null>(null);
 const error = ref("");
+
+// ---------- 分组选择器 ----------
+// 原生 datalist 在 WebView2 里样式不可控，也不提供"新建分组"。
+// 这里用 Teleport 的浮层，避免被 Modal 的 overflow:auto 裁切。
+const GROUP_NONE = "__none__";
+const groupSelectOpen = ref(false);
+const groupQuery = ref("");
+const groupSelectRoot = ref<HTMLElement | null>(null);
+const groupMenuPos = ref({ left: 0, top: 0, width: 240 });
+
+function groupLabel(value: string): string {
+  return value === GROUP_NONE ? "未分组" : value;
+}
+
+function groupValue(value: string): string {
+  return value === GROUP_NONE ? "" : value;
+}
+
+const groupOptions = computed(() => [GROUP_NONE, ...props.groups]);
+const filteredGroups = computed(() => {
+  const kw = groupQuery.value.trim().toLowerCase();
+  return kw
+    ? groupOptions.value.filter((g) => groupLabel(g).toLowerCase().includes(kw))
+    : groupOptions.value;
+});
+
+const canCreateGroup = computed(() => {
+  const name = groupQuery.value.trim();
+  if (!name || name === "未分组") return false;
+  return !props.groups.some((g) => g.toLowerCase() === name.toLowerCase());
+});
+
+function toggleGroupSelect() {
+  if (groupSelectOpen.value) {
+    groupSelectOpen.value = false;
+    return;
+  }
+  const trigger = groupSelectRoot.value?.querySelector(".group-select__trigger") as HTMLElement | null;
+  const rect = trigger?.getBoundingClientRect();
+  if (rect) {
+    groupMenuPos.value = {
+      left: rect.left,
+      top: Math.min(rect.bottom + 4, window.innerHeight - 232),
+      width: rect.width,
+    };
+  }
+  groupQuery.value = "";
+  groupSelectOpen.value = true;
+}
+
+function chooseGroup(value: string) {
+  form.value.group = groupValue(value);
+  groupSelectOpen.value = false;
+  groupQuery.value = "";
+}
+
+async function createGroupFromSelect() {
+  const name = groupQuery.value.trim();
+  if (!canCreateGroup.value) return;
+  try {
+    const groups = await api.createGroup(name);
+    emit("groupCreated", groups);
+    form.value.group = name;
+    groupSelectOpen.value = false;
+    groupQuery.value = "";
+    toast.success(`已创建分组「${name}」`);
+  } catch (err) {
+    toast.error(toAppError(err).message);
+  }
+}
+
+function onGroupSelectEnter() {
+  const kw = groupQuery.value.trim().toLowerCase();
+  if (!kw) return;
+  const exact = groupOptions.value.find((g) => groupLabel(g).toLowerCase() === kw);
+  if (exact) chooseGroup(exact);
+  else void createGroupFromSelect();
+}
+
+function onGroupPointerDown(event: PointerEvent) {
+  if (!groupSelectOpen.value) return;
+  const target = event.target as Element | null;
+  if (!target?.closest?.(".group-select") && !target?.closest?.(".group-select__menu")) {
+    groupSelectOpen.value = false;
+  }
+}
+
+function onGroupKeydown(event: KeyboardEvent) {
+  if (!groupSelectOpen.value) return;
+  if (event.key === "Escape") {
+    // 先关下拉，不要让 Modal 把它当成关闭整个对话框的 Esc。
+    event.stopPropagation();
+    groupSelectOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onGroupPointerDown, true);
+  window.addEventListener("keydown", onGroupKeydown, true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onGroupPointerDown, true);
+  window.removeEventListener("keydown", onGroupKeydown, true);
+});
 
 const isNew = computed(() => !props.host);
 const dialogTitle = computed(() => (isNew.value ? "新建主机" : `编辑主机 · ${props.host?.name ?? ""}`));
@@ -92,10 +202,13 @@ function toDraft(host: Host): HostDraft {
 }
 
 watch(
-  () => [props.open, props.host],
+  () => [props.open, props.host, props.defaultGroup],
   () => {
     if (!props.open) return;
     form.value = props.host ? toDraft(props.host) : blankDraft();
+    if (!props.host && props.defaultGroup && props.defaultGroup !== "未分组") {
+      form.value.group = props.defaultGroup;
+    }
     hasSavedPassword.value = props.host?.has_password ?? false;
     keyHasPassphrase.value = props.host?.key_has_passphrase ?? false;
     password.value = "";
@@ -176,15 +289,18 @@ async function save() {
         </div>
         <div class="field">
           <label>分组</label>
-          <input
-            v-model="form.group"
-            placeholder="例如：生产环境"
-            spellcheck="false"
-            list="host-groups"
-          />
-          <datalist id="host-groups">
-            <option v-for="g in props.groups" :key="g" :value="g" />
-          </datalist>
+          <div ref="groupSelectRoot" class="group-select">
+            <button
+              type="button"
+              class="group-select__trigger"
+              :class="{ 'group-select__trigger--open': groupSelectOpen }"
+              @click="toggleGroupSelect"
+            >
+              <Icon name="folder" :size="13" />
+              <span class="truncate">{{ form.group || "未分组" }}</span>
+              <Icon name="chevron-down" :size="12" class="group-select__chevron" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -355,6 +471,46 @@ async function save() {
       </button>
     </template>
   </Modal>
+
+  <Teleport to="body">
+    <div
+      v-if="groupSelectOpen"
+      class="group-select__menu"
+      :style="{ left: `${groupMenuPos.left}px`, top: `${groupMenuPos.top}px`, width: `${groupMenuPos.width}px` }"
+      @pointerdown.stop
+      @contextmenu.prevent
+    >
+      <div class="group-select__search">
+        <Icon name="search" :size="12" />
+        <input
+          v-model="groupQuery"
+          placeholder="搜索或新建分组"
+          spellcheck="false"
+          @keyup.enter="onGroupSelectEnter"
+        />
+      </div>
+      <div class="group-select__list">
+        <button
+          v-for="option in filteredGroups"
+          :key="option"
+          type="button"
+          class="group-select__option"
+          :class="{ 'group-select__option--active': form.group === groupValue(option) }"
+          @click="chooseGroup(option)"
+        >
+          <Icon :name="option === GROUP_NONE ? 'file' : 'folder'" :size="13" />
+          <span class="truncate">{{ groupLabel(option) }}</span>
+          <Icon v-if="form.group === groupValue(option)" name="check" :size="12" class="group-select__check" />
+        </button>
+        <div v-if="filteredGroups.length === 0" class="group-select__empty">没有匹配的分组</div>
+      </div>
+      <div v-if="canCreateGroup" class="group-select__foot">
+        <button type="button" @click="createGroupFromSelect">
+          <Icon name="plus" :size="12" /> 新建「{{ groupQuery.trim() }}」
+        </button>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -489,5 +645,162 @@ async function save() {
 
 .spacer {
   flex: 1;
+}
+
+/* ---------- 分组选择器 ---------- */
+.group-select {
+  position: relative;
+}
+
+.group-select__trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.group-select__trigger:hover {
+  border-color: var(--border-strong);
+}
+
+.group-select__trigger--open {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.group-select__trigger > svg:first-child {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.group-select__trigger .truncate {
+  flex: 1;
+  min-width: 0;
+}
+
+.group-select__chevron {
+  color: var(--text-faint);
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+
+.group-select__trigger--open .group-select__chevron {
+  transform: rotate(180deg);
+}
+
+.group-select__menu {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  max-height: 224px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+}
+
+.group-select__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+  height: 30px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-faint);
+}
+
+.group-select__search input {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.group-select__search input:focus {
+  box-shadow: none;
+}
+
+.group-select__list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.group-select__option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.group-select__option:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.group-select__option--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.group-select__option .truncate {
+  flex: 1;
+  min-width: 0;
+}
+
+.group-select__check {
+  flex-shrink: 0;
+}
+
+.group-select__empty {
+  padding: 10px 7px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.group-select__foot {
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+
+.group-select__foot button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 7px;
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-size: 12px;
+  text-align: left;
+}
+
+.group-select__foot button:hover {
+  background: var(--accent-soft);
+}
+
+.group-select__foot .truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

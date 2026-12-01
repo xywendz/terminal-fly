@@ -35,6 +35,9 @@ const editor = ref<CommandInput>(blankCommand());
 const folderDialogOpen = ref(false);
 const folderName = ref("");
 const folderParent = ref("");
+const renameOpen = ref(false);
+const renameTarget = ref<Folder | null>(null);
+const renameName = ref("");
 
 /**
  * 编辑器的空表单。
@@ -217,12 +220,22 @@ async function removeFolder(folder: Folder) {
   }
 }
 
-async function renameFolder(folder: Folder) {
-  const next = window.prompt("新的目录名称", folder.name);
-  if (!next || !next.trim() || next === folder.name) return;
+/** 与主机分组重命名保持一致：用 Modal 而不是浏览器 prompt。 */
+function openRenameFolder(folder: Folder) {
+  renameTarget.value = folder;
+  renameName.value = folder.name;
+  renameOpen.value = true;
+}
+
+async function submitRenameFolder() {
+  const folder = renameTarget.value;
+  const next = renameName.value.trim();
+  if (!folder || !next || next === folder.name) return;
   try {
-    await api.renameFolder(folder.id, next.trim());
+    await api.renameFolder(folder.id, next);
+    renameOpen.value = false;
     await reload();
+    toast.success("目录已重命名");
   } catch (err) {
     toast.error(toAppError(err).message);
   }
@@ -328,7 +341,7 @@ async function copyCommand(cmd: Command) {
               <button class="icon-btn" title="新建子目录" @click.stop="openFolderDialog(node.id)">
                 <Icon name="plus" :size="11" />
               </button>
-              <button class="icon-btn" title="重命名" @click.stop="renameFolder(node)">
+              <button class="icon-btn" title="重命名" @click.stop="openRenameFolder(node)">
                 <Icon name="edit" :size="11" />
               </button>
               <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeFolder(node)">
@@ -348,6 +361,17 @@ async function copyCommand(cmd: Command) {
                 <span class="truncate">{{ child.name }}</span>
                 <span class="tree-item__count">{{ child.count }}</span>
               </button>
+              <div class="tree-actions">
+                <button class="icon-btn" title="新建子目录" @click.stop="openFolderDialog(child.id)">
+                  <Icon name="plus" :size="11" />
+                </button>
+                <button class="icon-btn" title="重命名" @click.stop="openRenameFolder(child)">
+                  <Icon name="edit" :size="11" />
+                </button>
+                <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeFolder(child)">
+                  <Icon name="trash" :size="11" />
+                </button>
+              </div>
             </div>
           </template>
         </template>
@@ -450,6 +474,29 @@ async function copyCommand(cmd: Command) {
       <template #footer>
         <button class="btn" @click="folderDialogOpen = false">取消</button>
         <button class="btn btn--primary" :disabled="!folderName.trim()" @click="createFolder">创建</button>
+      </template>
+    </Modal>
+
+    <Modal
+      :open="renameOpen"
+      title="重命名目录"
+      :subtitle="`原名称：${renameTarget?.name ?? ''}`"
+      width="400px"
+      @close="renameOpen = false"
+    >
+      <div class="field">
+        <label>新名称 *</label>
+        <input v-model="renameName" placeholder="例如：日志排查" spellcheck="false" @keyup.enter="submitRenameFolder" />
+      </div>
+      <template #footer>
+        <button class="btn" @click="renameOpen = false">取消</button>
+        <button
+          class="btn btn--primary"
+          :disabled="!renameName.trim() || renameName.trim() === renameTarget?.name"
+          @click="submitRenameFolder"
+        >
+          确定
+        </button>
       </template>
     </Modal>
   </section>

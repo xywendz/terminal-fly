@@ -506,7 +506,10 @@ App.vue                         布局、全局事件、快捷键、对话框编
 - **全局禁用浏览器原生右键菜单**（`main.ts` 捕获阶段 `contextmenu` → `preventDefault`）。
   原生菜单里的「重新加载」会重载 WebView，后端随即 Close 掉所有 SSH 连接；
   Wails 自带的处理在输入框/选中文本等场景会放行原生菜单，所以要兜底。
-  `preventDefault` 不阻断传播，终端的右键复制/粘贴照常工作。
+  `preventDefault` **不阻断事件传播**，终端的右键复制/粘贴和分组的自定义右键菜单都照常工作。
+- 主机分组行有自定义右键菜单（在此分组新建主机 / 重命名 / 删除 / 折叠展开），
+  用 Teleport 渲染到 body 并按视口边界夹取位置；点击外部、Esc、失焦、窗口缩放时关闭。
+  「未分组」是伪分组，菜单里不出现重命名/删除。
 - 传输页与收藏页的「刷新」是**应用内数据重读**，绝不触发页面重载。
 - 终端主题固定深色，不随应用主题切换——ANSI 调色板以深色底设计。
 
@@ -587,6 +590,12 @@ pwsh -File build/gui.ps1
 
 **为什么不需要 MinGW**：Wails v3 在 Windows 上的后端是纯 Go，`CGO_ENABLED=0`
 即可构建；图标资源通过 `wails3 generate syso`（纯 Go 的 winres）生成 PE 资源。
+
+**NSIS 路径约定**：`installer.nsi` 里的相对路径一律以 `build/windows` 为基准
+（`..\..\dist\...`、`..\..\logo.png`）。`gui.ps1` 在调用 makensis 前会
+`Push-Location build/windows`，这样无论脚本从仓库根目录还是别处启动，
+路径解析都一致。旧版写 `..\dist\...` 且从仓库根目录调用，CI 上报
+`File: "..\dist\terminal-fly-gui.exe" -> no files found`。
 
 ### 10.2 CI
 

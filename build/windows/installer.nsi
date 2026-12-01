@@ -1,5 +1,11 @@
 ; terminal-fly Windows installer (NSIS 3.x)
-; Built by build/gui.ps1 from the repository root; expects dist/terminal-fly-gui.exe.
+;
+; build/gui.ps1 会先 Push-Location 到本脚本所在目录再调用 makensis，
+; 因此这里的相对路径一律以 build/windows 为基准：
+;   ..\..\dist\terminal-fly-gui.exe   -> 仓库根目录的 dist/
+;   ..\..\logo.png                    -> 仓库根目录的 logo.png
+; 旧版本写的是 ..\dist\...，从 CI 的仓库根目录调用时指向了上一级目录，
+; 导致 "File: no files found"。
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -10,7 +16,7 @@
 !define APP_ID "terminal-fly"
 
 Name "${APP_NAME}"
-OutFile "..\dist\terminal-fly-setup-windows-amd64.exe"
+OutFile "..\..\dist\terminal-fly-setup-windows-amd64.exe"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_ID}" "InstallDir"
 RequestExecutionLevel user
@@ -39,8 +45,8 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  File "..\dist\${APP_EXE}"
-  File "..\logo.png"
+  File "..\..\dist\${APP_EXE}"
+  File "..\..\logo.png"
 
   WriteRegStr HKCU "Software\${APP_ID}" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"

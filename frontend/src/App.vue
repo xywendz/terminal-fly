@@ -35,6 +35,7 @@ const tabs = ref<InstanceType<typeof TerminalTabs> | null>(null);
 // ---------- 对话框状态 ----------
 const hostDialogOpen = ref(false);
 const editingHost = ref<Host | null>(null);
+const newHostGroup = ref("");
 const keyDialogOpen = ref(false);
 const settingsOpen = ref(false);
 const paletteOpen = ref(false);
@@ -119,7 +120,13 @@ async function refreshKeys() {
 
 // ---------- 主机操作 ----------
 function openNewHost() {
+  openNewHostInGroup("");
+}
+
+/** 从分组右键菜单进入：新建主机时预填该分组。 */
+function openNewHostInGroup(group: string) {
   editingHost.value = null;
+  newHostGroup.value = group;
   hostDialogOpen.value = true;
 }
 
@@ -273,6 +280,7 @@ const statusText = computed(() => {
         @edit="openEditHost"
         @remove="removeHost"
         @new-host="openNewHost"
+        @new-host-in-group="openNewHostInGroup"
         @update:filter="ws.hostFilter = $event"
         @update:view="ws.view = $event"
         @open-keys="keyDialogOpen = true"
@@ -340,10 +348,12 @@ const statusText = computed(() => {
       :host="editingHost"
       :keys="keys"
       :groups="ws.groups"
+      :default-group="newHostGroup"
       @close="hostDialogOpen = false"
       @saved="onHostSaved"
       @deleted="onHostDeleted"
       @manage-keys="keyDialogOpen = true"
+      @group-created="ws.groups = $event"
     />
 
     <KeyDialog

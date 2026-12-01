@@ -78,8 +78,15 @@ if ($env:TERMINAL_FLY_SKIP_INSTALLER -ne "1") {
     $makensis = Get-Command makensis -ErrorAction SilentlyContinue
     if ($makensis) {
         Write-Host "==> Building NSIS installer"
-        makensis "build/windows/installer.nsi"
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # installer.nsi 的相对路径以脚本所在目录为基准（..\..\dist\...），
+        # 先切过去再调用，避免 CI 从仓库根目录执行时找不到 exe。
+        Push-Location "build/windows"
+        try {
+            makensis "installer.nsi"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+            Pop-Location
+        }
         Write-Host "==> Built dist/terminal-fly-setup-windows-amd64.exe"
     } else {
         Write-Host "==> makensis not found, skipping installer (set TERMINAL_FLY_SKIP_INSTALLER=1 to silence)"
