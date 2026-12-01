@@ -1,0 +1,21 @@
+{
+  "fixed": {
+    "file_version": "0.1.0.0"
+  },
+  "info": {
+    "0409": {
+      "ProductVersion": "0.1.0",
+      "CompanyName": "terminal-fly",
+      "FileDescription": "terminal-fly SSH Client",
+      "ProductName": "terminal-fly",
+      "Comments": "Lightweight SSH terminal with key management, history and scp/lrzsz transfer"
+    },
+    "0804": {
+      "ProductVersion": "0.1.0",
+      "CompanyName": "terminal-fly",
+      "FileDescription": "terminal-fly SSH 客户端",
+      "ProductName": "terminal-fly",
+      "Comments": "轻量 SSH 终端：主机与密钥管理、命令历史与收藏、SCP 与 lrzsz 传输"
+    }
+  }
+}

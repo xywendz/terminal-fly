@@ -1,0 +1,27 @@
+# 构建产物
+/dist/
+/build/bin/
+*.exe
+*.syso
+!build/windows/*.ico
+
+# 前端
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.vite/
+
+# 内嵌资源：由 build/gui.ps1 从 frontend/dist 生成，只保留占位文件
+/cmd/terminal-fly-gui/assets/*
+!/cmd/terminal-fly-gui/assets/.gitkeep
+
+# 编辑器与系统
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+*.log
+
+# 本地数据（避免误提交真实主机/凭证）
+/.terminal-fly/
+.workbuddy-ai

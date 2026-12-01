@@ -1,0 +1,225 @@
+package app
+
+import (
+	"strings"
+
+	"github.com/xywendz/terminal-fly/internal/domain"
+	"github.com/xywendz/terminal-fly/internal/platform/credential"
+	"github.com/xywendz/terminal-fly/internal/sshx"
+)
+
+// KeyInput 是生成或导入密钥的入参。
+type KeyInput struct {
+	Name       string         `json:"name"`
+	Type       domain.KeyType `json:"type"`
+	Comment    string         `json:"comment"`
+	Passphrase string         `json:"passphrase"`
+	// PrivateKey 仅在导入时使用（PEM/OpenSSH 文本）。
+	PrivateKey string `json:"private_key"`
+}
+
+// ListKeys 返回全部密钥元数据。
+func (a *App) ListKeys() ([]domain.KeyMeta, error) {
+	return a.keys.Load()
+}
+
+// GenerateKey 生成新密钥对并保存（私钥进凭证库）。
+func (a *App) GenerateKey(in KeyInput) (domain.KeyMeta, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return domain.KeyMeta{}, domain.NewError(domain.CodeInvalid, "密钥名称不能为空", nil)
+	}
+	if err := a.ensureKeyNameFree(name, ""); err != nil {
+		return domain.KeyMeta{}, err
+	}
+
+	pemBytes, meta, err := sshx.GenerateKeyPair(in.Type, in.Comment, in.Passphrase)
+	if err != nil {
+		return domain.KeyMeta{}, err
+	}
+	meta.ID = newID("key")
+	meta.Name = name
+	return a.persistKey(meta, pemBytes, in.Passphrase)
+}
+
+// ImportKey 导入已有私钥。
+func (a *App) ImportKey(in KeyInput) (domain.KeyMeta, error) {
+	raw := strings.TrimSpace(in.PrivateKey)
+	if raw == "" {
+		return domain.KeyMeta{}, domain.NewError(domain.CodeInvalid, "请粘贴私钥内容或选择私钥文件", nil)
+	}
+	pemBytes := []byte(raw)
+	if !strings.HasSuffix(raw, "\n") {
+		pemBytes = append(pemBytes, '\n')
+	}
+	_, meta, err := sshx.ImportKey(pemBytes, in.Passphrase, in.Name)
+	if err != nil {
+		return domain.KeyMeta{}, err
+	}
+	if err := a.ensureKeyNameFree(meta.Name, ""); err != nil {
+		return domain.KeyMeta{}, err
+	}
+	meta.ID = newID("key")
+	return a.persistKey(meta, pemBytes, in.Passphrase)
+}
+
+func (a *App) persistKey(meta domain.KeyMeta, pemBytes []byte, passphrase string) (domain.KeyMeta, error) {
+	if err := a.cred.Put(credential.KeyPrivateKey(meta.ID), string(pemBytes)); err != nil {
+		return domain.KeyMeta{}, domain.NewError(domain.CodeInternal, "保存私钥失败", err)
+	}
+	if passphrase != "" {
+		if err := a.cred.Put(credential.KeyPassphraseKey(meta.ID), passphrase); err != nil {
+			return domain.KeyMeta{}, domain.NewError(domain.CodeInternal, "保存 passphrase 失败", err)
+		}
+	}
+	keys, err := a.keys.Load()
+	if err != nil {
+		return domain.KeyMeta{}, err
+	}
+	keys = append(keys, meta)
+	if err := a.keys.Save(keys); err != nil {
+		return domain.KeyMeta{}, err
+	}
+	return meta, nil
+}
+
+func (a *App) ensureKeyNameFree(name, exceptID string) error {
+	keys, err := a.keys.Load()
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if k.ID != exceptID && strings.EqualFold(k.Name, name) {
+			return domain.Errorf(domain.CodeConflict, "已存在同名密钥: %s", name)
+		}
+	}
+	return nil
+}
+
+// RenameKey 修改密钥名称。
+func (a *App) RenameKey(id, name string) (domain.KeyMeta, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return domain.KeyMeta{}, domain.NewError(domain.CodeInvalid, "密钥名称不能为空", nil)
+	}
+	if err := a.ensureKeyNameFree(name, id); err != nil {
+		return domain.KeyMeta{}, err
+	}
+	keys, err := a.keys.Load()
+	if err != nil {
+		return domain.KeyMeta{}, err
+	}
+	for i := range keys {
+		if keys[i].ID == id {
+			keys[i].Name = name
+			if err := a.keys.Save(keys); err != nil {
+				return domain.KeyMeta{}, err
+			}
+			return keys[i], nil
+		}
+	}
+	return domain.KeyMeta{}, domain.Errorf(domain.CodeNotFound, "密钥不存在: %s", id)
+}
+
+// DeleteKey 删除密钥；仍被主机引用时拒绝，避免把主机配置变成"坏配置"。
+func (a *App) DeleteKey(id string) error {
+	hosts, err := a.hosts.Load()
+	if err != nil {
+		return err
+	}
+	var used []string
+	for _, h := range hosts {
+		if h.KeyID == id {
+			used = append(used, h.Name)
+		}
+	}
+	if len(used) > 0 {
+		return domain.Errorf(domain.CodeConflict,
+			"该密钥仍被以下主机使用，请先修改主机认证方式：%s", strings.Join(used, "、"))
+	}
+	keys, err := a.keys.Load()
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i := range keys {
+		if keys[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return domain.Errorf(domain.CodeNotFound, "密钥不存在: %s", id)
+	}
+	keys = append(keys[:idx], keys[idx+1:]...)
+	if err := a.keys.Save(keys); err != nil {
+		return err
+	}
+	if err := a.cred.DeletePrefix(credential.KeyPrivatePrefix + id + "/"); err != nil {
+		return domain.NewError(domain.CodeInternal, "清理密钥凭证失败", err)
+	}
+	return nil
+}
+
+// KeyMaterial 是导出结果。
+type KeyMaterial struct {
+	PublicKey  string `json:"public_key"`
+	PrivateKey string `json:"private_key,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// ExportKey 导出公钥；withPrivate 为 true 时同时返回私钥原文（界面需二次确认）。
+func (a *App) ExportKey(id string, withPrivate bool) (KeyMaterial, error) {
+	keys, err := a.keys.Load()
+	if err != nil {
+		return KeyMaterial{}, err
+	}
+	for _, k := range keys {
+		if k.ID != id {
+			continue
+		}
+		out := KeyMaterial{PublicKey: k.PublicKey, Fingerprint: k.Fingerprint}
+		if withPrivate {
+			priv, err := a.cred.Get(credential.KeyPrivateKey(id))
+			if err != nil {
+				return KeyMaterial{}, domain.NewError(domain.CodeInternal, "读取私钥失败", err)
+			}
+			out.PrivateKey = priv
+		}
+		return out, nil
+	}
+	return KeyMaterial{}, domain.Errorf(domain.CodeNotFound, "密钥不存在: %s", id)
+}
+
+// CopyPublicKeyToHost 把公钥追加到远端 ~/.ssh/authorized_keys（需要已有可用认证）。
+func (a *App) CopyPublicKeyToHost(hostID, keyID string) error {
+	key, err := a.ExportKey(keyID, false)
+	if err != nil {
+		return err
+	}
+	h, err := a.GetHost(hostID)
+	if err != nil {
+		return err
+	}
+	client, release, err := a.acquireClient(h)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	sess, err := client.SSH().NewSession()
+	if err != nil {
+		return domain.NewError(domain.CodeNetwork, "创建会话失败", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	cmd := `mkdir -p ~/.ssh && chmod 700 ~/.ssh && ` +
+		`grep -qxF '` + key.PublicKey + `' ~/.ssh/authorized_keys 2>/dev/null || ` +
+		`echo '` + key.PublicKey + `' >> ~/.ssh/authorized_keys; ` +
+		`chmod 600 ~/.ssh/authorized_keys`
+	if out, err := sess.CombinedOutput(cmd); err != nil {
+		return domain.NewError(domain.CodeNetwork, "写入 authorized_keys 失败: "+string(out), err)
+	}
+	a.notify("success", "公钥已追加到 "+h.Name+" 的 authorized_keys")
+	return nil
+}

@@ -1,0 +1,194 @@
+// 前端与 Go 后端之间的唯一通道。
+//
+// 这里直接使用 @wailsio/runtime 的 Call.ByName，而不是依赖 wails3 生成的绑定：
+// 方法 ID 由 "包路径.结构体.方法名" 决定，手写一层薄封装既避免了代码生成
+// 步骤，也让参数/返回值类型集中在这一个文件里，便于统一维护。
+import { Call, Events } from "@wailsio/runtime";
+
+import type {
+  AppInfo,
+  Command,
+  CommandInput,
+  FavoritesDoc,
+  Folder,
+  HistoryEntry,
+  HistoryStats,
+  Host,
+  HostInput,
+  KeyInput,
+  KeyMaterial,
+  KeyMeta,
+  Preferences,
+  RemoteListResult,
+  ScpResult,
+  SessionInfo,
+  Settings,
+  TestHostResult,
+  TransferTask,
+} from "./types";
+
+const SERVICE = "github.com/xywendz/terminal-fly/internal/bridge.Bridge";
+
+function call<T>(method: string, ...args: unknown[]): Promise<T> {
+  return Call.ByName(`${SERVICE}.${method}`, ...args) as Promise<T>;
+}
+
+/** 业务错误：code 来自 Go 侧 domain.Code，便于前端分支处理。 */
+export class AppError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+    this.name = "AppError";
+  }
+}
+
+/**
+ * 解析后端抛出的错误。
+ *
+ * Go 侧把业务错误包装成 "[code] message" 文本，这里还原成结构化对象；
+ * 其余错误统一归为 internal，保证界面永远有可读文案。
+ */
+export function toAppError(err: unknown): AppError {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const match = /^\[([a-z_]+)\]\s*([\s\S]*)$/.exec(raw.trim());
+  if (match) {
+    return new AppError(match[1], match[2]);
+  }
+  return new AppError("internal", raw || "未知错误");
+}
+
+export interface TransferRequest {
+  session_id: string;
+  host_id: string;
+  local_paths: string[];
+  remote_paths: string[];
+  remote_dir: string;
+  local_dir: string;
+  /** 单文件改名目标（scp 语义），一般由后端填充 */
+  remote_file?: string;
+  local_file?: string;
+  recursive: boolean;
+}
+
+export interface RemoteListRequest {
+  session_id: string;
+  host_id: string;
+  path: string;
+}
+
+export const api = {
+  // ---------- 元信息 ----------
+  info: () => call<AppInfo>("Info"),
+  ping: () => call<string>("Ping"),
+
+  // ---------- 主机 ----------
+  listHosts: () => call<Host[]>("ListHosts"),
+  getHost: (id: string) => call<Host>("GetHost", id),
+  saveHost: (input: HostInput) => call<Host>("SaveHost", input),
+  deleteHost: (id: string) => call<void>("DeleteHost", id),
+  testHost: (input: HostInput) => call<TestHostResult>("TestHost", input),
+  groups: () => call<string[]>("Groups"),
+  createGroup: (name: string) => call<string[]>("CreateGroup", name),
+  renameGroup: (oldName: string, nextName: string) =>
+    call<string[]>("RenameGroup", oldName, nextName),
+  deleteGroup: (name: string, moveTo: string) =>
+    call<string[]>("DeleteGroup", name, moveTo),
+
+  // ---------- 密钥 ----------
+  listKeys: () => call<KeyMeta[]>("ListKeys"),
+  generateKey: (input: KeyInput) => call<KeyMeta>("GenerateKey", input),
+  importKey: (input: KeyInput) => call<KeyMeta>("ImportKey", input),
+  renameKey: (id: string, name: string) => call<KeyMeta>("RenameKey", id, name),
+  deleteKey: (id: string) => call<void>("DeleteKey", id),
+  exportKey: (id: string, withPrivate: boolean) =>
+    call<KeyMaterial>("ExportKey", id, withPrivate),
+  copyPublicKeyToHost: (hostId: string, keyId: string) =>
+    call<void>("CopyPublicKeyToHost", hostId, keyId),
+
+  // ---------- 收藏 ----------
+  listFavorites: () => call<FavoritesDoc>("ListFavorites"),
+  saveCommand: (cmd: CommandInput) => call<Command>("SaveCommand", cmd),
+  deleteCommand: (id: string) => call<void>("DeleteCommand", id),
+  touchCommand: (id: string) => call<void>("TouchCommand", id),
+  moveCommand: (id: string, folderId: string) =>
+    call<void>("MoveCommand", id, folderId),
+  createFolder: (name: string, parentId: string) =>
+    call<Folder>("CreateFolder", name, parentId),
+  renameFolder: (id: string, name: string) =>
+    call<void>("RenameFolder", id, name),
+  deleteFolder: (id: string) =>
+    call<{ moved_commands: number }>("DeleteFolder", id),
+
+  // ---------- 历史 ----------
+  listHistory: (keyword: string, limit: number) =>
+    call<HistoryEntry[]>("ListHistory", keyword, limit),
+  recordCommand: (input: {
+    session_id: string;
+    command: string;
+    source: string;
+  }) => call<HistoryEntry>("RecordCommand", input),
+  deleteHistory: (id: string) => call<void>("DeleteHistory", id),
+  clearHistory: () => call<void>("ClearHistory"),
+  historyStats: () => call<HistoryStats>("GetHistoryStats"),
+
+  // ---------- 会话 ----------
+  openSession: (req: {
+    host_id: string;
+    cols: number;
+    rows: number;
+    title: string;
+  }) => call<SessionInfo>("OpenSession", req),
+  closeSession: (id: string) => call<void>("CloseSession", id),
+  writeSession: (id: string, dataB64: string) =>
+    call<void>("WriteSession", id, dataB64),
+  resizeSession: (id: string, cols: number, rows: number) =>
+    call<void>("ResizeSession", id, cols, rows),
+  listSessions: () => call<SessionInfo[]>("ListSessions"),
+  uploadToSession: (id: string, paths: string[]) =>
+    call<void>("UploadToSession", id, paths),
+
+  // ---------- 传输 ----------
+  upload: (req: TransferRequest) => call<TransferTask[]>("Upload", req),
+  download: (req: TransferRequest) => call<TransferTask[]>("Download", req),
+  cancelTransfer: (id: string) => call<void>("CancelTransfer", id),
+  listTransfers: () => call<TransferTask[]>("ListTransfers"),
+  clearFinishedTransfers: () => call<void>("ClearFinishedTransfers"),
+  listRemote: (req: RemoteListRequest) =>
+    call<RemoteListResult>("ListRemote", req),
+  remoteHome: (sessionId: string, hostId: string) =>
+    call<string>("RemoteHome", sessionId, hostId),
+  remoteMkdir: (req: RemoteListRequest) => call<void>("RemoteMkdir", req),
+  remoteRemove: (req: RemoteListRequest) => call<void>("RemoteRemove", req),
+  runScpCommand: (command: string) => call<ScpResult>("RunScpCommand", command),
+
+  // ---------- 设置 ----------
+  getSettings: () => call<Settings>("GetSettings"),
+  savePreferences: (prefs: Preferences) =>
+    call<Preferences>("SavePreferences", prefs),
+  knownHosts: () => call<Record<string, string>>("KnownHosts"),
+  forgetHostKey: (address: string) => call<void>("ForgetHostKey", address),
+};
+
+/** 订阅后端事件，返回取消订阅函数。 */
+export function onEvent<T>(name: string, handler: (payload: T) => void): () => void {
+  const off = Events.On(name, (event: { data: T }) => {
+    handler(event.data);
+  });
+  return typeof off === "function" ? (off as () => void) : () => undefined;
+}
+
+export const EVENTS = {
+  terminalData: "terminal:data",
+  terminalState: "terminal:state",
+  transferState: "transfer:state",
+  transferTask: "transfer:task",
+  hostKey: "hostkey:event",
+  notify: "app:notify",
+  checkUpdates: "terminal-fly:check-updates",
+} as const;
+
+/** 请求后端弹出更新窗口并立即检查。 */
+export function requestUpdateCheck(): void {
+  void Events.Emit(EVENTS.checkUpdates, null);
+}

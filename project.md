@@ -1,0 +1,690 @@
+# terminal-fly 架构与业务设计
+
+> 轻量级 SSH 桌面客户端 · Go + Wails v3 + Vue 3
+>
+> 本文档记录系统的分层结构、领域模型、关键流程与技术决策，是后续维护与扩展的
+> 主要依据。面向使用者的说明见 `README.md`。
+
+---
+
+## 1. 项目定位
+
+`terminal-fly` 是一个面向日常运维的 SSH 桌面客户端。它不追求做成"全家桶"，
+而是把高频动作做顺手：
+
+| 诉求 | 设计回应 |
+| --- | --- |
+| 主机多、密码记不住 | 主机配置与凭证分离存储，密码/私钥走系统级加密 |
+| 密钥散落在磁盘各处 | 内置密钥管理：生成、导入、导出、指纹、passphrase |
+| 命令记不住 | 自动记录命令历史 + 带目录分类的命令收藏夹 |
+| 传文件要开另一个工具 | 内置 SCP/SFTP 传输面板，终端内直接支持 `rz`/`sz` |
+| 升级要手动下载 | GitHub Release 自动更新（含 SHA256 校验） |
+
+**明确的非目标**：不做 Web 端、不做 CLI 子命令、不做多标签分屏/会话录制、
+不做端口转发与隧道管理。这些留作演进方向（见第 11 节）。
+
+参考实现：同目录下的 `db-fly` 项目（Wails v3 + Vue 3 的多数据库客户端）。
+本项目沿用其"分层 + 门面 + 凭证分离"的骨架，但业务内核完全不同。
+
+---
+
+## 2. 需求拆解
+
+### 2.1 功能需求
+
+| 编号 | 需求 | 验收要点 |
+| --- | --- | --- |
+| F1 | 密码与密钥管理 | 密码加密存储；密钥可生成/导入/导出；passphrase 支持；主机引用密钥 |
+| F2 | 命令历史 | 终端内执行过的命令自动入库；可搜索、可重放、可删除、可清空；有数量上限 |
+| F3 | 命令收藏夹 | 支持多级目录分类；命令可增删改；点击插入或直接执行；记录使用次数 |
+| F4 | SCP 与 lrzsz | 可视化远端文件浏览与上传下载；支持 `scp` 风格命令；终端内 `rz`/`sz` 直接可用 |
+| F5 | GitHub 自动更新 | 启动检查 + 周期检查 + 手动检查；校验和验证；自动替换并重启 |
+
+### 2.2 非功能需求
+
+- **安全**：密码与私钥不得以明文落盘；主机指纹变化必须阻断连接。
+- **可靠**：高频写入（历史）不得影响配置读写；文件损坏不得拖垮全部数据。
+- **性能**：终端输入输出要有"跟手"的延迟感；`cat` 大文件不得卡死界面。
+- **可维护**：业务内核与界面解耦，核心解析逻辑可单元测试。
+
+---
+
+## 3. 总体架构
+
+### 3.1 分层
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  frontend/  Vue 3 + Pinia + xterm.js                         │
+│  只通过 Call.ByName 调用桥接方法，通过事件订阅接收推送          │
+└───────────────────────────┬──────────────────────────────────┘
+                            │ JSON（方法调用 / 事件）
+┌───────────────────────────▼──────────────────────────────────┐
+│  internal/bridge   门面层                                     │
+│  参数校验、base64 编解码、错误码包装（"[code] message"）        │
+└───────────────────────────┬──────────────────────────────────┘
+┌───────────────────────────▼──────────────────────────────────┐
+│  internal/app      应用服务层（用例编排）                      │
+│  主机 / 密钥 / 收藏 / 历史 / 会话池 / 传输 / 设置               │
+└──────┬──────────────────────────────────┬────────────────────┘
+       │                                  │
+┌──────▼───────────────┐        ┌─────────▼────────────────────┐
+│ internal/sshx        │        │ internal/platform/*          │
+│ SSH 基础设施          │        │ jsonfile / store / credential│
+│ 拨号·会话·传输·密钥    │        │ 原子写 / 仓储 / 加密          │
+└──────┬───────────────┘        └─────────┬────────────────────┘
+       │                                  │
+┌──────▼──────────────────────────────────▼────────────────────┐
+│  internal/domain    实体 + 错误码（仅依赖标准库）               │
+└──────────────────────────────────────────────────────────────┘
+
+        cmd/terminal-fly-gui   Wails 入口（窗口/托盘/更新装配）
+        internal/selfupdate    GitHub Release 更新配置
+```
+
+**依赖方向单一**：`cmd → bridge → app → (sshx, platform) → domain`。
+`domain` 不依赖任何外部库，因此可以被任意层引用而不会形成环。
+
+### 3.2 目录结构
+
+```
+terminal-fly/
+├── cmd/terminal-fly-gui/      Wails 入口（main.go 仅 Windows，stub.go 兜底）
+├── internal/
+│   ├── domain/                实体、错误码、默认偏好
+│   ├── app/                   应用服务（用例）
+│   ├── bridge/                前端 JSON 门面 + Wails 服务注册
+│   ├── sshx/                  SSH 拨号、PTY 会话、SFTP 传输、密钥、scp 解析
+│   ├── platform/
+│   │   ├── jsonfile/          原子 JSON 读写原语
+│   │   ├── store/             各数据文件的仓储
+│   │   └── credential/        DPAPI / AES-GCM 凭证库
+│   └── selfupdate/            Wails 更新器配置 + GitHub 资产传输优化
+├── frontend/                  Vue 3 前端
+├── build/                     构建脚本与 Windows 资源
+├── .github/workflows/         测试 + 构建 + 发布
+├── project.md                 本文档
+└── README.md
+```
+
+---
+
+## 4. 领域模型
+
+### 4.1 实体关系
+
+```
+Host ────引用───► KeyMeta
+ │                  │
+ │                  └─ 私钥本体 → 凭证库（key/<id>/private）
+ ├─ 密码/passphrase → 凭证库（host/<id>/password, host/<id>/passphrase）
+ │
+ └─ 运行时产生 ──► SessionInfo（不落盘）
+                     │
+                     ├─► HistoryEntry（落盘，可追溯主机）
+                     └─► TransferTask（内存保留最近 200 条）
+
+Folder ──ParentID──► Folder（自引用，构成目录树）
+   ▲
+   └── Command.FolderID（目录删除时命令回到根）
+```
+
+### 4.2 关键实体字段说明
+
+**Host**（主机）
+
+| 字段 | 说明 |
+| --- | --- |
+| `ID` | 内部主键，`host_xxxxxxxx` |
+| `Name` | 显示名，全局唯一（保证 `scp` 命令与快速连接无歧义） |
+| `Group` | 分组名，界面按此聚合 |
+| `AuthMethod` | `password` / `key` / `agent` / `keyboard-interactive` |
+| `KeyID` | 引用密钥元数据 |
+| `HasPassword` | 仅表示"凭证库里是否存了密码"，密码本身不在本结构 |
+| `ProxyCommand` | 支持 `%h`/`%p` 占位符的本地代理命令 |
+| `LastUsedAt` | 最近连接时间，用于界面排序提示 |
+
+**KeyMeta**（密钥元数据）
+
+只存公钥、指纹、算法与"是否加密"，私钥与 passphrase 在凭证库。
+这样即使 `keys.json` 被读取，也无法直接用于登录。
+
+**Command / Folder**（收藏）
+
+目录通过 `ParentID` 组成任意深度树；`Sort` 保留同级顺序。
+删除目录采用"递归删除目录 + 命令回到未分类"策略，避免误删长期积累的命令。
+
+**HistoryEntry**（历史）
+
+`Source` 区分来源（`terminal` 自动捕获 / `manual` 手动添加 / `favorite` 收藏执行），
+`HostID` + `HostName` 冗余保存，主机删除后历史仍可读。
+
+### 4.3 状态机
+
+**会话（SessionInfo.Status）**
+
+```
+connecting ──► active ──► closed
+     │            │
+     └────────────┴──────► error（连接/建链失败，不落库）
+```
+
+- `connecting`：已占位注册，Shell 尚未就绪（此阶段不接受输入）。
+- `active`：可读写、可 resize。
+- `closed`：远端退出或被手动断开；标签页保留内容供回看，用户手动关闭。
+
+**传输（TransferTask.Status）**
+
+```
+pending ──► running ──┬──► done
+                      ├──► failed
+                      └──► canceled
+```
+
+---
+
+## 5. 数据存储设计
+
+### 5.1 文件布局
+
+数据目录默认 `~/.terminal-fly`，可用环境变量 `TERMINAL_FLY_HOME` 覆盖。
+
+| 文件 | 内容 | 写入频率 |
+| --- | --- | --- |
+| `config.json` | 用户偏好 | 低（改设置时） |
+| `hosts.json` | 主机列表 | 低 |
+| `groups.json` | 分组名（含尚无主机的空分组） | 低 |
+| `keys.json` | 密钥元数据 | 低 |
+| `favorites.json` | 目录树 + 收藏命令 | 中 |
+| `history.json` | 命令历史 | **高** |
+| `known_hosts.json` | 主机指纹（TOFU） | 低 |
+| `secrets.json` | 加密凭证 | 低 |
+| `credential.salt` | 非 Windows 的 KDF 盐值 | 一次 |
+
+**为什么拆这么多文件**：历史是最高频写入源。若与主机配置同文件，每敲一条命令都要
+重写全部连接信息，既慢又容易在异常退出时把配置写坏。拆开后，任一文件损坏也只
+影响对应功能。
+
+**原子写**：`jsonfile.Write` 先写临时文件、`Sync`、再 `Rename` 覆盖。
+Windows 上 `Rename` 覆盖是原子操作，可避免断电产生半个 JSON。
+
+### 5.2 凭证加密
+
+```
+                 ┌──────────── Windows ────────────┐
+明文 ──加密──►   │ DPAPI (CryptProtectData)        │  密文绑定当前系统用户
+                 └─────────────────────────────────┘
+                 ┌──────────── 其他平台 ───────────┐
+明文 ──加密──►   │ AES-256-GCM，密钥 = KDF(secret) │  密钥来自
+                 └─────────────────────────────────┘  TERMINAL_FLY_MASTER_KEY
+                                                     或本机派生值
+```
+
+- Windows 使用纯 `syscall` 调用 `crypt32.dll`，**不需要 CGO**，与 `CGO_ENABLED=0`
+  的构建方式兼容。
+- 非 Windows 使用 AES-256-GCM；`secrets.json` 记录加密实现名，实现不匹配时直接
+  报错而不是返回乱码。
+- 空密码不进入加密流程（DPAPI 拒绝空输入），以空串标记。
+
+### 5.3 凭证键名约定
+
+```
+host/<hostID>/password      主机密码
+host/<hostID>/passphrase    主机级私钥 passphrase（优先级高于密钥级）
+key/<keyID>/private         私钥本体（OpenSSH/PEM 文本）
+key/<keyID>/passphrase      密钥级 passphrase
+```
+
+约定集中在 `credential` 包中，避免各处硬编码字符串导致清理不干净
+（删除主机时按 `host/<id>/` 前缀批量删除）。
+
+---
+
+## 6. 核心流程
+
+### 6.1 连接建立
+
+```
+用户双击主机
+  │
+  ├─ app.GetHost → 校验存在
+  ├─ acquireClient(host)
+  │    ├─ 连接池命中且 keepalive 存活 → 引用 +1，复用
+  │    └─ 未命中 → dialHost()
+  │         ├─ prefs 载入 → 同步主机指纹策略
+  │         ├─ authMaterials() → 密码 / 私钥 / agent / keyboard-interactive
+  │         ├─ sshx.Dial()：TCP（或 ProxyCommand）→ 握手 → 认证
+  │         │    └─ HostKeyVerifier 校验指纹（TOFU / strict / insecure）
+  │         └─ 启动 30s keepalive
+  ├─ 注册会话占位条目（防止 Shell 秒退导致引用泄漏）
+  ├─ client.NewShell()：RequestPty → 建立 trzsz 过滤器 → Shell()
+  ├─ 回填 sess，标记 active，emit terminal:state
+  └─ touchHost() 更新最近使用时间
+```
+
+**连接池**：同一主机的多个标签页、传输任务共享一条 SSH 连接（SSH 本身支持多
+channel 复用）。引用计数归零才真正关闭，既省去重复认证（尤其是有 2FA 的场景），
+也避免服务端因连接数超限拒绝。
+
+### 6.2 终端数据通路
+
+```
+远端 stdout ──► TrzszFilter ──► outputSink ──► base64 ──► 事件 terminal:data
+                                    ▲                         │
+                                    │ 合批 12ms / 64KB         ▼
+                                                          前端终端总线
+                                                               │
+                                                    xterm.write(Uint8Array)
+
+键盘输入 ──► xterm.onData ──► base64 ──► WriteSession ──► io.Pipe ──► TrzszFilter ──► 远端 stdin
+```
+
+三个关键设计：
+
+1. **插入 TrzszFilter**：它扫描字节流，识别到 `rz`/`sz`/`trz`/`tsz` 的协议握手
+   就接管文件内容，其余字节原样透传。终端组件完全不需要感知 zmodem 的存在。
+2. **输出合批**：SSH 单次读可能只有几十字节，逐块走 IPC 会让渲染抖动。
+   `outputSink` 以 12ms 为窗口合并，超过 64KB 立即发送，兼顾延迟与吞吐。
+3. **base64 而非字符串**：终端输出可能是任意字节（GBK 文件名、跨块的多字节
+   UTF-8 序列、二进制控制序列）。JSON 字符串会把非法 UTF-8 替换成 U+FFFD，
+   直接损坏数据；base64 + `Uint8Array` 则由 xterm 的解码器自行处理跨块序列。
+
+**前端缓冲**：连接建立瞬间远端就会吐 banner 和提示符，而终端组件要等会话信息
+返回后才订阅。`terminalBus` 为尚无订阅者的会话暂存最多 256KB 输出，订阅时回放，
+避免出现"连上了但终端是空白的"。
+
+### 6.3 命令历史捕获
+
+客户端无法直接知道远端执行了什么，因此在**本地输入流**上做行缓冲：
+
+```
+字符流 ──► CommandTracker
+             ├─ 可打印字符 → 追加缓冲
+             ├─ Backspace  → 删除末字符
+             ├─ Ctrl+U     → 清空缓冲
+             ├─ Ctrl+C     → 丢弃当前行
+             ├─ Enter      → 提交（若本行可信）
+             └─ 转义序列/Tab/Ctrl 组合键 → 标记"不可信"并清空缓冲
+```
+
+**为什么"不可信"就放弃记录**：用户按上方向键召回历史命令时，本地缓冲里只有
+新敲的字符，不等于真实命令行。宁可少记，也不能写入一条错误命令误导用户。
+
+去重：同一会话、同一命令、1.5 秒内重复上报直接丢弃——终端的 CR/LF 有时会被
+上报两次，用户真正连续执行同一命令通常间隔更久。
+
+**已知盲区与处理**：
+
+- 用 Tab 补全、上方向键、Ctrl+R 搜索或粘贴输入的命令行会被标记为"不可信"而放弃。
+  例如 `less /var/lo<Tab>` 看上去就是"less 没被记录"。这是有意的取舍：
+  本地缓冲无法知道补全/召回后真实的命令行，写错的代价高于漏记。
+  要 100% 覆盖需要远端 shell 集成（`PROMPT_COMMAND` 上报），属于后续演进方向。
+- `less` / `vim` / `top` 等全屏程序占用终端期间，用户敲的键是给程序的，不是 shell 命令。
+  `AltScreenDetector` 在**输出字节流**里识别 `ESC[?1049h` / `ESC[?1049l`
+  （兼容 `?47`、`?1047`，且支持跨 chunk 截断），进入时 `suspend()`、退出时 `resume()`。
+  否则 `q`、`/` 等残留按键会拼到下一条 shell 命令前面。
+- 后端只记录"用户按回车提交的命令行"，不记录全屏程序内部的按键，
+  也不记录命令的执行结果/退出码（`HistoryEntry` 里预留了字段但未填充）。
+
+### 6.4 收藏夹
+
+- 目录树由 `Folder.ParentID` 自引用构成，前端递归渲染（支持两级以上）。
+- 同一目录内命令名唯一；跨目录可重名。
+- 点击行为由设置决定：`insert`（插入不执行，适合需要改参数的命令）或
+  `execute`（直接执行，适合 `df -h` 这类固定命令）。
+- 每次执行 `TouchCommand` 累加使用次数，列表按使用频率排序。
+
+### 6.5 文件传输（SCP / SFTP）
+
+**协议选择**：`scp` 自 OpenSSH 9.0 起默认走 SFTP 协议。本项目直接实现 SFTP，
+理由：正确处理大文件、符号链接、权限位，无需自己实现旧的 scp 协议状态机，
+且能顺带提供远端目录浏览能力。
+
+**两种入口**
+
+1. **可视化面板**：远端目录浏览 → 勾选 → 上传/下载，逐文件生成任务卡片，
+   显示进度、速度、剩余量，可单独取消。
+2. **scp 命令**：解析 `scp [-r] [-P 端口] src dest`，按 `user@host` 匹配已保存
+   的主机后执行同一套传输逻辑。
+
+```
+scp -r ./dist root@10.0.0.5:/var/www
+        │              │
+        │              └─ SplitRemoteSpec → Remote{Host, User, Port}
+        └─ 本地路径（Windows 盘符 C:\ 不会被误判为远端）
+```
+
+**改名语义**：`scp a.txt host:/tmp/b.txt` 中远端路径不是目录时，按目标文件名
+处理而不是把它当成目录名（会先 `stat` 探测一次）。下载方向同理。
+
+**传输实现要点**
+
+- 目录传输先扫描统计总字节数，再逐文件复制，进度条才有正确的分母。
+- 每 120ms 上报一次进度（`reporter`），避免高频事件压垮前端。
+- 取消通过关闭的 channel 传递，在每次 Read 前检查，已传输部分保留。
+- 传输复用会话连接；没有活动会话时临时拨号，任务结束后关闭。
+
+**lrzsz**：`rz`/`sz` 由 trzsz 过滤器处理。下载目录来自设置项（配置后 `sz` 直接
+落盘不弹窗），上传通过系统文件对话框选择。传输过程中终端会显示进度条，同时
+前端标签页显示"传输中"状态。
+
+### 6.6 自动更新
+
+```
+启动 10s 后 ──► 检查 ──┬─ 无新版本 → 静默结束
+                       └─ 有新版本 → 打开 Wails 内置更新窗口
+之后每 6 小时重复          （下载进度 / 校验结果 / 重启并应用）
+
+设置页"检查更新" ──► 立即检查，无论是否有新版本都显示窗口
+```
+
+- 版本号由 `git describe --tags` 经 `-ldflags` 注入。
+  `v1.2.3-4-gdeadbee` 会被规整为 `1.2.3+4.gdeadbee`（build metadata），
+  否则 SemVer 会认为它比 `v1.2.3` 更旧。
+- 发布产物：`terminal-fly-gui-windows-amd64.zip`（供更新器原地替换）+
+  `terminal-fly-setup-windows-amd64.exe`（首次安装）+ `checksums.txt`。
+  资产匹配器只认 zip，避免把安装包当成待替换的可执行文件。
+- **网络优化**：`githubAssetTransport` 拦截 `github.com/.../releases/download/...`
+  请求，改用 `api.github.com/repos/.../releases/assets/{id}` 下载。部分网络能访问
+  API 却访问不了下载域名，这一层把"检查得到但下不动"变成可用。校验和与字节
+  完全一致，不影响安全性。
+
+---
+
+## 7. 接口设计
+
+### 7.1 桥接方法（前端 → 后端）
+
+方法 ID 规则：`github.com/xywendz/terminal-fly/internal/bridge.Bridge.<Method>`。
+
+| 分组 | 方法 |
+| --- | --- |
+| 元信息 | `Info` `Ping` |
+| 主机 | `ListHosts` `GetHost` `SaveHost` `DeleteHost` `TestHost` `Groups` `CreateGroup` `RenameGroup` `DeleteGroup` |
+| 密钥 | `ListKeys` `GenerateKey` `ImportKey` `RenameKey` `DeleteKey` `ExportKey` `CopyPublicKeyToHost` |
+| 收藏 | `ListFavorites` `SaveCommand` `DeleteCommand` `TouchCommand` `MoveCommand` `CreateFolder` `RenameFolder` `DeleteFolder` |
+| 历史 | `ListHistory` `RecordCommand` `DeleteHistory` `ClearHistory` `GetHistoryStats` |
+| 会话 | `OpenSession` `CloseSession` `WriteSession` `ResizeSession` `ListSessions` `UploadToSession` |
+| 传输 | `Upload` `Download` `CancelTransfer` `ListTransfers` `ClearFinishedTransfers` `ListRemote` `RemoteHome` `RemoteMkdir` `RemoteRemove` `RunScpCommand` |
+| 设置 | `GetSettings` `SavePreferences` `KnownHosts` `ForgetHostKey` |
+
+**错误约定**：Go 侧把业务错误包装成 `"[code] message"` 文本，前端
+`toAppError()` 还原为 `{code, message}`。这样在 Wails 只能 reject 字符串的限制下
+仍能按错误码分支（例如 `host_key_changed` 时引导用户去设置页清除指纹）。
+
+错误码：`invalid_argument` `not_found` `conflict` `auth_failed` `host_key_changed`
+`network` `forbidden` `internal` `canceled`。
+
+### 7.2 事件（后端 → 前端）
+
+| 事件 | 载荷 | 说明 |
+| --- | --- | --- |
+| `terminal:data` | `{session_id, data(base64)}` | 终端输出 |
+| `terminal:state` | `SessionInfo` | 状态变更（含断开原因） |
+| `transfer:state` | `{session_id, transferring}` | lrzsz 传输开关 |
+| `transfer:task` | `TransferTask` | 传输进度快照 |
+| `hostkey:event` | `HostKeyEvent` | 首次信任 / 指纹变化 |
+| `app:notify` | `{level, message}` | 后端主动提示 |
+
+反向事件：前端发 `terminal-fly:check-updates` 触发一次可见的更新检查。
+
+### 7.3 主机保存的凭证语义
+
+`SaveHost` 的入参中密码/口令使用**三态指针**：
+
+| 值 | 含义 |
+| --- | --- |
+| `null` | 保持不变（编辑时用户没动密码框） |
+| `""` | 清除已保存的凭证 |
+| 非空 | 写入/覆盖 |
+
+避免"编辑主机时密码框为空就把密码删了"这类经典问题。
+
+### 7.4 提交类型与实体分离（Draft / Input）
+
+前端**不直接复用 `domain` 实体作为入参**，而是各自有一套只含可编辑字段的提交类型：
+
+| 实体 | 提交类型 | 位置 |
+| --- | --- | --- |
+| `domain.Host` | `app.HostDraft`（+ `app.HostInput` 包装凭证） | `internal/app/hosts.go` |
+| `domain.Command` | `app.CommandInput` | `internal/app/favorites.go` |
+| `domain.KeyMeta` | `app.KeyInput` | `internal/app/keys.go` |
+
+提交类型刻意**不包含**时间戳（`CreatedAt`/`UpdatedAt`/`LastUsedAt`）、`UsageCount` 以及凭证状态位（`HasPassword`/`KeyHasPassphrase`）：
+
+- 这些字段由服务端维护，客户端无权也不应该传；保存时从既有记录继承，新建时由服务端生成。
+- 技术上更关键：`time.Time` 字段会走 Wails 的 JSON 解码器。新建记录时前端手里没有时间戳，只能传 `""`，解码器会报
+  `could not parse argument #0: parsing time "" as "2006-01-02T15:04:05Z07:00": cannot parse "" as "2006"`，
+  整个调用在进入业务代码前就失败了。
+
+`internal/app/draft_test.go` 用反射守住这条约束：`HostDraft`/`CommandInput`/`KeyInput` 一旦出现 `time.Time` 字段，测试立刻失败。
+
+---
+
+## 8. 前端设计
+
+### 8.1 组件树
+
+```
+App.vue                         布局、全局事件、快捷键、对话框编排
+├── Sidebar.vue                 主机分组列表、搜索、底部导航
+├── TerminalTabs.vue            标签栏 + 多终端容器
+│   └── TerminalPane.vue        xterm 实例（每会话一个，v-show 保活）
+├── FavoritesPanel.vue          目录树 + 命令列表
+├── HistoryPanel.vue            按日期分组的命令历史
+├── TransferPanel.vue           远端浏览 + scp 命令 + 任务列表
+├── HostDialog.vue              主机新建/编辑 + 连接测试
+├── KeyDialog.vue               密钥生成/导入/导出/重命名/删除
+├── SettingsDialog.vue          外观/行为/传输/安全/关于
+└── ui/                         Modal、ConfirmDialog、ToastHost、Icon
+```
+
+### 8.2 状态管理
+
+| Store | 职责 |
+| --- | --- |
+| `workspace` | 主机、分组、会话、当前视图、设置（含主题应用） |
+| `toast` | 轻提示队列（最多 4 条） |
+| `confirm` | Promise 化的确认框：`await confirmAction({...})` |
+
+终端输出不进 Pinia：高频字节流走 `runtime/terminalBus` 按会话 ID 定向分发，
+避免把大对象塞进响应式系统造成无谓的依赖追踪开销。
+
+### 8.3 渲染要点
+
+- 每个会话对应一个 `TerminalPane`，切换标签用 `v-show` 而不是 `v-if`，
+  保证切回来时滚动位置、历史输出都在。
+- 从其它面板切回终端时调用 `fitActive()` 重新测量尺寸（`display:none` 期间
+  容器宽高为 0，fit 会算错）。
+- `ResizeObserver` + 40ms 防抖处理窗口缩放，避免频繁触发远端 resize。
+- 右键：有选中内容则复制，否则粘贴（符合 Windows 终端习惯）。
+- 历史行显示精确到秒的 `HH:mm:ss`（`title` 里是完整 `YYYY-MM-DD HH:mm:ss`），
+  分组标题负责展示日期；相对时间只在主机列表等次要位置使用。
+- 时间字段用 `omitzero` 而不是 `omitempty`：`time.Time` 是结构体，`omitempty` 对零值无效，
+  会把 `0001-01-01T00:00:00Z` 发给前端并显示成一条 2025 年前的"使用时间"。
+  前端 `parseTime()` 也把年份 ≤ 1 的值视为无时间，兼容磁盘上已有的旧数据。
+- **全局禁用浏览器原生右键菜单**（`main.ts` 捕获阶段 `contextmenu` → `preventDefault`）。
+  原生菜单里的「重新加载」会重载 WebView，后端随即 Close 掉所有 SSH 连接；
+  Wails 自带的处理在输入框/选中文本等场景会放行原生菜单，所以要兜底。
+  `preventDefault` 不阻断传播，终端的右键复制/粘贴照常工作。
+- 传输页与收藏页的「刷新」是**应用内数据重读**，绝不触发页面重载。
+- 终端主题固定深色，不随应用主题切换——ANSI 调色板以深色底设计。
+
+### 8.4 侧边栏布局
+
+侧边栏固定 262px，自上而下四段：**品牌头 / 搜索 / 主机列表 / 底部导航**。
+
+信息架构上区分"切换主视图"和"打开弹窗"两类动作：
+
+| 位置 | 内容 | 性质 |
+| --- | --- | --- |
+| 品牌头右侧 | 密钥、设置、新建主机（实心 accent） | 打开弹窗的动作 |
+| 底部 | 终端 / 收藏 / 历史 / 传输 | 切换主视图 |
+
+早期版本把两类动作塞进同一行、同一套样式，262px 宽要放 6 个按钮约需 305px，
+既放不下也读不出层级。现在底部只留视图切换，动作上移。
+
+底部采用**分段控件**：一条 `--panel-2` 轨道 + 4 个等宽单元，单元内图标在上、
+标签在下（`flex-direction: column`），选中态用 `accent-soft` 底色 + accent 文字 +
+加粗。选中底色刻意不用 `--bg-elevated`——本项目深色主题里 elevated 比 panel-2 更暗，
+"抬高"的视觉语义会反过来。
+
+`终端` 单元右上角带活跃会话数徽标，切到收藏/历史/传输时仍能看到还有几个终端在跑。
+徽标挂在单元角上而不是图标角上：终端图标是个方框，压住它的角会让图标看着缺一块。
+
+分组管理：搜索框下方有「主机分组」工具条（新建分组），分组名悬停时出现重命名/删除按钮。
+后端用 `groups.json` 单独保存分组名——"新建了一个还没放主机的空分组"无法从 `hosts.json`
+推导出来。重命名为原子用例：先把组内主机的 `group` 改掉，再更新分组清单；
+删除时可把组内主机迁到其它分组或"未分组"。`未分组` 是展示用的伪分组，不可编辑/删除。
+
+### 8.5 快捷键
+
+| 快捷键 | 动作 |
+| --- | --- |
+| `Ctrl + K` | 快速连接面板 |
+| `Ctrl + T` | 新建主机 |
+| `Ctrl + W` | 关闭当前会话 |
+| `Ctrl + ,` | 设置 |
+| 双击主机 | 连接 |
+| 双击标签 | 关闭 |
+
+---
+
+## 9. 安全设计
+
+| 面 | 措施 |
+| --- | --- |
+| 凭证落盘 | DPAPI（Windows）/ AES-256-GCM；`secrets.json` 与业务配置物理分离 |
+| 文件权限 | 数据目录 `0700`，凭证文件 `0600` |
+| 主机指纹 | 默认 TOFU：首次记录、之后不一致直接拒绝并报 `host_key_changed` |
+| 中间人提示 | 指纹变化时同时推送事件与错误提示，并在设置页提供"忘记指纹"入口 |
+| 私钥展示 | 导出私钥需二次确认，明文仅在弹窗内展示 |
+| 代理命令 | 仅执行用户显式配置的 `ProxyCommand`，不做任何隐式命令拼接 |
+| 删除保护 | 仍被主机引用的密钥禁止删除；删除目录不删除其中命令 |
+| 数据目录覆盖 | 仅支持环境变量，避免被远端数据影响 |
+
+**已知风险**：非 Windows 平台在未设置 `TERMINAL_FLY_MASTER_KEY` 时使用"主机名 +
+用户目录"派生密钥，能防随手翻看，但挡不住拿到同机同用户的攻击者。生产环境
+应显式设置该环境变量。
+
+---
+
+## 10. 构建与发布
+
+### 10.1 本地构建
+
+```powershell
+# 一次性准备
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+cd frontend; npm install; cd ..
+
+# 一键构建（前端 → 资源内嵌 → 图标 → exe → 安装包）
+pwsh -File build/gui.ps1
+```
+
+产物：`dist/terminal-fly-gui.exe`（约 16 MB）、
+`dist/terminal-fly-setup-windows-amd64.exe`。
+
+**为什么不需要 MinGW**：Wails v3 在 Windows 上的后端是纯 Go，`CGO_ENABLED=0`
+即可构建；图标资源通过 `wails3 generate syso`（纯 Go 的 winres）生成 PE 资源。
+
+### 10.2 CI
+
+| 作业 | Runner | 内容 |
+| --- | --- | --- |
+| `test` | ubuntu | `go vet` + `go test -race ./internal/...` |
+| `gui` | windows | 安装 wails3/NSIS → `build/gui.ps1` → 上传产物 |
+| `release` | ubuntu | 打标签时：exe 打 zip + 生成 `checksums.txt` + 发布 Release |
+
+业务内核与 SSH 层是跨平台的，因此单元测试放在 Linux runner 上跑（更快、更便宜）；
+只有 GUI 外壳需要 Windows。
+
+### 10.3 发布流程
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+工作流自动完成构建、打包、校验和生成与 Release 发布；已安装的客户端会在
+6 小时内（或用户手动点击"检查更新"时）收到更新。
+
+---
+
+## 11. 技术决策与权衡
+
+| 决策 | 选择 | 理由 | 代价 |
+| --- | --- | --- | --- |
+| 桌面框架 | Wails v3 | 纯 Go 后端、产物小、自带更新器与原生对话框 | 生态比 Electron 小；Windows 之外的 GUI 需 CGO |
+| 前端框架 | Vue 3 + Pinia | 与参考项目一致，团队熟悉；组合式 API 适合终端这类状态密集界面 | 无 |
+| 终端渲染 | xterm.js | 事实标准，ANSI/鼠标/链接/选择都成熟 | 打包体积约 480KB |
+| lrzsz | trzsz-go | 成熟的 zmodem/trzsz 实现（Tabby 等在用），省去自研协议 | 上传走它自带的系统对话框 |
+| 文件传输 | SFTP | 与 OpenSSH 9.0+ 的 scp 实现一致；能顺带做目录浏览 | 不支持旧 scp-only 服务端 |
+| 凭证加密 | DPAPI / AES-GCM | 无主密码负担；Windows 零依赖 | 换系统用户后旧密文不可解 |
+| 配置存储 | 分文件 JSON | 简单、可读、易备份；高频写入互不干扰 | 数据量大时不如 SQLite |
+| 前端调用 | `Call.ByName` 手写封装 | 免去代码生成步骤，类型集中在一处 | 方法名改动需同步两处 |
+
+### 备选方案为何被否
+
+- **自研 ZMODEM**：协议细节多（CRC、转义、批量模式、断点续传），自研风险远大于
+  引入成熟库。
+- **SQLite 存配置**：引入 CGO 或纯 Go 实现（体积 +2MB），而本项目的写入频率和
+  数据量都用不上事务能力。
+- **WebSocket 传终端数据**：Wails 已提供事件总线，额外起本地端口既增加攻击面
+  也增加复杂度。
+
+---
+
+## 12. 已知限制与演进
+
+### 当前限制
+
+1. 桌面端仅提供 Windows 构建；Linux/macOS 需要自备 GTK/WebKit 依赖。
+2. SSH Agent 在 Windows 上不支持（未接入 named pipe），会提示改用密钥。
+3. 命令历史依赖本地行缓冲，使用方向键召回或 Tab 补全的那一行不会被记录。
+4. 传输任务记录只保留最近 200 条且不跨进程持久化。
+5. 不支持分屏、端口转发、会话录制、SFTP 断点续传。
+
+### 演进方向
+
+| 优先级 | 事项 |
+| --- | --- |
+| 高 | 跳板机（多级 ProxyJump）配置化 |
+| 高 | Windows SSH Agent（named pipe）支持 |
+| 中 | 会话录制与回放（asciinema 格式） |
+| 中 | 端口转发（本地/远程/动态） |
+| 中 | 历史记录按主机过滤 + 模糊搜索（fzf 风格） |
+| 低 | 配置导入导出（SSH config / MobaXterm 迁移） |
+| 低 | 多窗口 / 分屏 |
+
+---
+
+## 13. 测试策略
+
+| 层次 | 方式 | 覆盖 |
+| --- | --- | --- |
+| 纯逻辑 | Go 单元测试 | scp 命令解析、偏好归一化、仓储读写 |
+| 内核 | Go 单元测试（可扩展） | 收藏目录树、历史去重 |
+| 集成 | 手工 + 真实 SSH 服务端 | 连接、PTY、传输、lrzsz |
+| 界面 | `vue-tsc` 类型检查 + 手工验收 | 全部面板 |
+
+已覆盖的单元测试：
+
+- `internal/sshx/scpcmd_test.go`：上传/下载/多源/递归/端口/Windows 盘符/错误输入。
+- `internal/platform/store/store_test.go`：偏好归一化、读写一致性、空文件容错。
+
+---
+
+## 14. 附录：关键常量
+
+| 常量 | 值 | 位置 |
+| --- | --- | --- |
+| 终端输出合批窗口 | 12ms / 64KB | `sshx/session.go` |
+| 进度上报间隔 | 120ms | `sshx/transfer.go` |
+| 拨号超时 | 20s | `app/hosts.go` |
+| keepalive 间隔 | 30s | `sshx/client.go` |
+| 历史去重窗口 | 1.5s | `app/history.go` |
+| 默认历史上限 | 5000 条 | `domain/entity.go` |
+| 传输记录上限 | 200 条 | `app/transfer.go` |
+| 更新检查间隔 | 6h | `selfupdate/config.go` |
+| 前端输出缓冲上限 | 256KB | `frontend/src/runtime/terminalBus.ts` |

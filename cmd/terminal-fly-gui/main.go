@@ -1,0 +1,114 @@
+//go:build windows
+
+// terminal-fly 桌面程序入口（Wails v3 + Vue 3）。
+//
+// Wails v3 在 Windows 上的后端是纯 Go，CGO_ENABLED=0 即可构建，
+// 因此不需要 mingw-w64 或 MSYS2 环境。
+package main
+
+import (
+	"embed"
+	"io/fs"
+	"log"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"github.com/xywendz/terminal-fly/internal/app"
+	"github.com/xywendz/terminal-fly/internal/bridge"
+	"github.com/xywendz/terminal-fly/internal/selfupdate"
+)
+
+// 前端构建产物由 build/gui.ps1 从 frontend/dist 复制到 assets/。
+//
+//go:embed all:assets
+var assets embed.FS
+
+//go:embed icon.png
+var appIcon []byte
+
+// assetFS 去掉嵌入目录的 assets/ 前缀，让 index.html 位于 FS 根，
+// BundledAssetFileServer 才能以 "/" 直接提供单页应用。
+func assetFS() fs.FS {
+	sub, err := fs.Sub(assets, "assets")
+	if err != nil {
+		log.Fatalf("前端资源嵌入异常: %v", err)
+	}
+	return sub
+}
+
+// emitter 把 Wails 事件总线适配成 app.Emitter。
+type emitter struct{ wailsApp *application.App }
+
+func (e emitter) Emit(name string, data ...any) { e.wailsApp.Event.Emit(name, data...) }
+
+func main() {
+	core, err := app.New(app.Options{Version: bridge.Version})
+	if err != nil {
+		log.Fatalf("初始化业务内核失败: %v", err)
+	}
+
+	wailsApp := application.New(application.Options{
+		Name:        "terminal-fly",
+		Description: "轻量 SSH 终端：主机/密钥管理、命令历史与收藏、SCP 与 lrzsz 传输",
+		Icon:        appIcon,
+		Services: []application.Service{
+			bridge.NewService(core, bridge.Version),
+		},
+		Assets: application.AssetOptions{
+			Handler: application.BundledAssetFileServer(assetFS()),
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+	})
+
+	// 后端事件（终端数据流、传输进度）通过事件总线推给前端。
+	core.SetEmitter(emitter{wailsApp: wailsApp})
+
+	// GitHub Release 自动更新：启动后检查一次，此后每 6 小时轮询。
+	// 发现新版本时由 Wails 内置更新窗口展示下载进度、校验结果与"重启并应用"。
+	if err := selfupdate.Init(wailsApp.Updater, bridge.Version); err != nil {
+		log.Printf("自动更新初始化失败（不影响正常使用）: %v", err)
+	} else {
+		wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) {
+			go func() {
+				if err := selfupdate.CheckNow(wailsApp.Context(), wailsApp.Updater); err != nil {
+					log.Printf("检查更新失败: %v", err)
+				}
+			}()
+		})
+		selfupdate.StartBackgroundChecks(wailsApp.Context(), wailsApp.Updater)
+	}
+
+	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:      "main",
+		Title:     "terminal-fly",
+		Width:     1280,
+		Height:    800,
+		MinWidth:  960,
+		MinHeight: 600,
+		BackgroundColour: application.NewRGB(20, 22, 26),
+	})
+
+	// 关闭按钮隐藏到托盘，"退出"菜单才真正结束进程，避免误关断开全部会话。
+	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		window.Hide()
+		e.Cancel()
+	})
+
+	tray := wailsApp.SystemTray.New()
+	tray.SetIcon(appIcon)
+	trayMenu := wailsApp.Menu.New()
+	trayMenu.Add("显示主窗口").OnClick(func(_ *application.Context) { window.Show().Focus() })
+	trayMenu.Add("隐藏窗口").OnClick(func(_ *application.Context) { window.Hide() })
+	trayMenu.AddSeparator()
+	trayMenu.Add("退出 terminal-fly").OnClick(func(_ *application.Context) { wailsApp.Quit() })
+	tray.AttachWindow(window).SetMenu(trayMenu)
+
+	wailsApp.OnShutdown(func() { core.Close() })
+
+	if err := wailsApp.Run(); err != nil {
+		log.Fatalf("应用运行失败: %v", err)
+	}
+}

@@ -1,0 +1,688 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+
+import { useWorkspaceStore, type MainView } from "../stores/workspace";
+import type { Host, SessionInfo } from "../api/types";
+import { formatRelative, hasRealTime } from "../utils/format";
+import Icon from "./ui/Icon.vue";
+import Modal from "./ui/Modal.vue";
+
+const workspace = useWorkspaceStore();
+
+const props = defineProps<{
+  groups: { group: string; hosts: Host[] }[];
+  hosts: Host[];
+  sessions: SessionInfo[];
+  view: MainView;
+  filter: string;
+  version: string;
+}>();
+
+const emit = defineEmits<{
+  connect: [host: Host];
+  edit: [host: Host];
+  remove: [host: Host];
+  newHost: [];
+  "update:filter": [value: string];
+  "update:view": [view: MainView];
+  openKeys: [];
+  openSettings: [];
+}>();
+
+const collapsed = ref<Set<string>>(new Set());
+const selectedId = ref("");
+
+function toggleGroup(group: string) {
+  const next = new Set(collapsed.value);
+  if (next.has(group)) next.delete(group);
+  else next.add(group);
+  collapsed.value = next;
+}
+
+const activeHostIds = computed(() => new Set(props.sessions.map((s) => s.host_id)));
+
+function connectedCount(hostId: string) {
+  return props.sessions.filter((s) => s.host_id === hostId && s.status === "active").length;
+}
+
+const navItems: { key: MainView; label: string; icon: string; hint: string }[] = [
+  { key: "terminal", label: "终端", icon: "terminal", hint: "终端标签页" },
+  { key: "favorites", label: "收藏", icon: "star", hint: "命令收藏夹" },
+  { key: "history", label: "历史", icon: "history", hint: "命令历史" },
+  { key: "transfer", label: "传输", icon: "upload", hint: "SCP / SFTP / lrzsz" },
+];
+
+/** 活跃会话数：在收藏/历史/传输视图下也能看到还有几个终端在跑。 */
+const activeSessions = computed(
+  () => props.sessions.filter((s) => s.status === "active").length,
+);
+
+function navTitle(item: { key: MainView; hint: string }) {
+  if (item.key === "terminal" && activeSessions.value > 0) {
+    return `${item.hint}（${activeSessions.value} 个活跃会话）`;
+  }
+  return item.hint;
+}
+
+// ---------- 分组管理 ----------
+const UNGROUPED = "未分组";
+type GroupMode = "create" | "rename" | "delete";
+
+const groupDialogOpen = ref(false);
+const groupMode = ref<GroupMode>("create");
+const groupOriginal = ref("");
+const groupName = ref("");
+const groupMoveTo = ref("");
+const groupBusy = ref(false);
+
+/** 删除分组时可迁入的其它分组；"未分组"用空值表示。 */
+const moveTargets = computed(() =>
+  props.groups
+    .map((g) => g.group)
+    .filter((g) => g !== UNGROUPED && g !== groupOriginal.value),
+);
+
+const groupDialogTitle = computed(() => {
+  if (groupMode.value === "create") return "新建分组";
+  if (groupMode.value === "rename") return `重命名分组「${groupOriginal.value}」`;
+  return `删除分组「${groupOriginal.value}」`;
+});
+
+function openGroupDialog(mode: GroupMode, name = "") {
+  groupMode.value = mode;
+  groupOriginal.value = name;
+  groupName.value = mode === "rename" ? name : "";
+  groupMoveTo.value = "";
+  groupDialogOpen.value = true;
+}
+
+async function submitGroup() {
+  groupBusy.value = true;
+  try {
+    let ok = false;
+    if (groupMode.value === "create") {
+      ok = await workspace.createGroup(groupName.value);
+    } else if (groupMode.value === "rename") {
+      const next = groupName.value.trim();
+      if (!next || next === groupOriginal.value) return;
+      ok = await workspace.renameGroup(groupOriginal.value, next);
+      if (ok && collapsed.value.has(groupOriginal.value)) {
+        toggleGroup(groupOriginal.value);
+        toggleGroup(next);
+      }
+    } else {
+      ok = await workspace.deleteGroup(groupOriginal.value, groupMoveTo.value);
+      if (ok) collapsed.value.delete(groupOriginal.value);
+    }
+    if (ok) groupDialogOpen.value = false;
+  } finally {
+    groupBusy.value = false;
+  }
+}
+</script>
+
+<template>
+  <aside class="sidebar">
+    <header class="sidebar__brand">
+      <div class="sidebar__logo">
+        <Icon name="terminal" :size="17" :stroke="2" />
+      </div>
+      <div class="sidebar__brand-text">
+        <strong>terminal-fly</strong>
+        <span class="faint">{{ props.version }}</span>
+      </div>
+      <div class="sidebar__tools">
+        <button class="icon-btn" title="密钥管理" @click="emit('openKeys')">
+          <Icon name="key" :size="15" />
+        </button>
+        <button class="icon-btn" title="设置 (Ctrl+,)" @click="emit('openSettings')">
+          <Icon name="settings" :size="15" />
+        </button>
+      </div>
+      <button class="sidebar__new" title="新建主机 (Ctrl+T)" @click="emit('newHost')">
+        <Icon name="plus" :size="15" :stroke="2.1" />
+      </button>
+    </header>
+
+    <div class="sidebar__search">
+      <Icon name="search" :size="14" class="sidebar__search-icon" />
+      <input
+        :value="props.filter"
+        placeholder="搜索主机 / 地址 / 标签"
+        spellcheck="false"
+        @input="emit('update:filter', ($event.target as HTMLInputElement).value)"
+      />
+      <button
+        v-if="props.filter"
+        class="icon-btn"
+        title="清空"
+        @click="emit('update:filter', '')"
+      >
+        <Icon name="x" :size="13" />
+      </button>
+    </div>
+
+    <div class="sidebar__section-head">
+      <span>主机分组</span>
+      <span class="faint">{{ props.groups.length }}</span>
+      <div class="spacer" />
+      <button class="icon-btn" title="新建分组" @click="openGroupDialog('create')">
+        <Icon name="folder-plus" :size="13" />
+      </button>
+    </div>
+
+    <div class="sidebar__list">
+      <div v-if="props.groups.length === 0" class="empty">
+        <Icon name="server" :size="22" />
+        <p v-if="props.hosts.length === 0">还没有主机<br />点击右上角 + 添加第一台</p>
+        <p v-else>没有匹配的主机</p>
+      </div>
+
+      <section v-for="group in props.groups" :key="group.group" class="host-group">
+        <div class="host-group__head-row">
+          <button class="host-group__head" @click="toggleGroup(group.group)">
+            <Icon
+              :name="collapsed.has(group.group) ? 'chevron-right' : 'chevron-down'"
+              :size="12"
+            />
+            <span class="truncate">{{ group.group }}</span>
+            <span class="host-group__count">{{ group.hosts.length }}</span>
+          </button>
+          <div v-if="group.group !== UNGROUPED" class="host-group__tools">
+            <button
+              class="icon-btn"
+              title="重命名分组"
+              @click.stop="openGroupDialog('rename', group.group)"
+            >
+              <Icon name="edit" :size="12" />
+            </button>
+            <button
+              class="icon-btn icon-btn--danger"
+              title="删除分组"
+              @click.stop="openGroupDialog('delete', group.group)"
+            >
+              <Icon name="trash" :size="12" />
+            </button>
+          </div>
+        </div>
+
+        <div v-show="!collapsed.has(group.group)" class="host-group__items">
+          <div
+            v-for="host in group.hosts"
+            :key="host.id"
+            class="host"
+            :class="{ 'host--selected': selectedId === host.id }"
+            :title="`${host.username}@${host.address}:${host.port}`"
+            @click="selectedId = host.id"
+            @dblclick="emit('connect', host)"
+          >
+            <span class="host__dot" :style="{ background: host.color || 'var(--text-faint)' }" />
+            <div class="host__main">
+              <div class="host__name truncate">{{ host.name }}</div>
+              <div class="host__addr truncate">
+                {{ host.username }}@{{ host.address }}
+                <span v-if="hasRealTime(host.last_used_at)" class="faint">· {{ formatRelative(host.last_used_at) }}</span>
+              </div>
+            </div>
+            <span v-if="connectedCount(host.id) > 0" class="host__badge">
+              {{ connectedCount(host.id) }}
+            </span>
+            <div class="host__actions">
+              <button class="icon-btn" title="连接" @click.stop="emit('connect', host)">
+                <Icon name="play" :size="13" />
+              </button>
+              <button class="icon-btn" title="编辑" @click.stop="emit('edit', host)">
+                <Icon name="edit" :size="13" />
+              </button>
+              <button
+                class="icon-btn icon-btn--danger"
+                title="删除"
+                @click.stop="emit('remove', host)"
+              >
+                <Icon name="trash" :size="13" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 底部导航只承载"切换主视图"，打开弹窗类动作已上移到品牌头部。 -->
+    <nav class="sidebar__nav">
+      <div class="nav-track" role="tablist" aria-label="主视图">
+        <button
+          v-for="item in navItems"
+          :key="item.key"
+          class="nav-btn"
+          :class="{ 'nav-btn--active': props.view === item.key }"
+          :title="navTitle(item)"
+          role="tab"
+          :aria-selected="props.view === item.key"
+          @click="emit('update:view', item.key)"
+        >
+          <span class="nav-btn__icon">
+            <Icon :name="item.icon" :size="16" />
+          </span>
+          <span class="nav-btn__label">{{ item.label }}</span>
+          <span
+            v-if="item.key === 'terminal' && activeSessions > 0"
+            class="nav-btn__badge"
+          >
+            {{ activeSessions }}
+          </span>
+        </button>
+      </div>
+    </nav>
+
+    <Modal
+      :open="groupDialogOpen"
+      :title="groupDialogTitle"
+      :width="'400px'"
+      @close="groupDialogOpen = false"
+    >
+      <div v-if="groupMode === 'delete'" class="group-form">
+        <p class="group-note">
+          组内 {{ props.groups.find((g) => g.group === groupOriginal)?.hosts.length ?? 0 }} 台主机将移动到所选位置，主机本身不会被删除。
+        </p>
+        <div class="field">
+          <label>移动到</label>
+          <select v-model="groupMoveTo">
+            <option value="">未分组</option>
+            <option v-for="name in moveTargets" :key="name" :value="name">{{ name }}</option>
+          </select>
+        </div>
+      </div>
+      <div v-else class="field">
+        <label>分组名称 *</label>
+        <input
+          v-model="groupName"
+          placeholder="例如：生产环境"
+          spellcheck="false"
+          @keyup.enter="submitGroup"
+        />
+      </div>
+      <template #footer>
+        <button class="btn" :disabled="groupBusy" @click="groupDialogOpen = false">取消</button>
+        <button
+          class="btn"
+          :class="groupMode === 'delete' ? 'btn--danger' : 'btn--primary'"
+          :disabled="groupBusy || (groupMode !== 'delete' && !groupName.trim())"
+          @click="submitGroup"
+        >
+          {{ groupBusy ? "处理中…" : groupMode === 'delete' ? "删除分组" : "确定" }}
+        </button>
+      </template>
+    </Modal>
+  </aside>
+</template>
+
+<style scoped>
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  width: 262px;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+  border-right: 1px solid var(--border);
+  min-height: 0;
+}
+
+.sidebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 10px 9px;
+}
+
+.sidebar__tools {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.sidebar__brand .icon-btn {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+/* 新建主机是这一栏唯一的主操作，用实心 accent 与两个次要图标区分开。 */
+.sidebar__new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-text);
+  transition: background 0.12s ease;
+}
+
+.sidebar__new:hover {
+  background: var(--accent-hover);
+}
+
+.sidebar__new:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sidebar__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.sidebar__brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar__brand-text strong {
+  font-size: 12.5px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar__brand-text span {
+  font-size: 10.5px;
+}
+
+.sidebar__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 10px 8px;
+}
+
+.sidebar__search input {
+  width: 100%;
+  padding: 6px 28px 6px 28px;
+  font-size: 12.5px;
+  background: var(--panel-2);
+}
+
+.sidebar__search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.sidebar__search .icon-btn {
+  position: absolute;
+  right: 3px;
+  width: 22px;
+  height: 22px;
+}
+
+.sidebar__section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 12px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.sidebar__section-head .icon-btn {
+  width: 22px;
+  height: 22px;
+  margin-right: -3px;
+}
+
+.sidebar__list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+  min-height: 0;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.host-group {
+  margin-bottom: 2px;
+}
+
+.host-group__head-row {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.host-group__head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  text-align: left;
+}
+
+.host-group__head:hover {
+  background: var(--panel-2);
+}
+
+.host-group__tools {
+  display: none;
+  align-items: center;
+  gap: 0;
+  padding-right: 2px;
+}
+
+.host-group__head-row:hover .host-group__tools {
+  display: flex;
+}
+
+.host-group__tools .icon-btn {
+  width: 22px;
+  height: 22px;
+  color: var(--text-faint);
+}
+
+.group-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.group-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.host-group__count {
+  margin-left: auto;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+.host {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.host:hover {
+  background: var(--panel-2);
+}
+
+.host--selected {
+  background: var(--accent-soft);
+}
+
+.host__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.host__main {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.host__name {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.host__addr {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+
+.host__badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.host__actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  position: absolute;
+  right: 4px;
+  padding-left: 12px;
+  background: linear-gradient(to right, transparent, var(--panel-2) 26%);
+  border-radius: var(--radius-sm);
+}
+
+.host:hover .host__actions {
+  display: flex;
+}
+
+.host:hover .host__badge {
+  display: none;
+}
+
+.host__actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.sidebar__nav {
+  flex-shrink: 0;
+  padding: 7px 9px 9px;
+  border-top: 1px solid var(--border);
+}
+
+/* 分段控件：四个等宽单元共享一条轨道，选中态用 accent-soft 抬起来。
+   用 accent 而非 bg-elevated 做选中底色 —— 本项目的深色主题里 elevated
+   比 panel-2 更暗，"抬高"的视觉语义会反过来。 */
+.nav-track {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.nav-btn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 5px 2px 4px;
+  border-radius: 7px;
+  color: var(--text-dim);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.nav-btn:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.nav-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.nav-btn--active,
+.nav-btn--active:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.nav-btn__icon {
+  position: relative;
+  display: inline-flex;
+}
+
+.nav-btn__label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.nav-btn--active .nav-btn__label {
+  font-weight: 600;
+}
+
+/* 徽标挂在单元右上角而不是图标角上：终端图标是个方框，压住它的角会让图标看着缺一块。 */
+.nav-btn__badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+}
+</style>
