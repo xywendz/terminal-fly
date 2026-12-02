@@ -9,9 +9,13 @@
  * 2. 所有控制序列原样透传；只插入 SGR，并在 token 结束后恢复原 SGR 状态。
  * 3. 备用屏幕、二进制密度高的 chunk 直接透传，避免影响 vim/less/zmodem。
  * 4. token 与转义序列都可能跨 chunk，保留必要状态，保证半截数据不被误判。
+ * 5. 命令行 token 逐字节写屏，避免用户输入要等空格/回车才显示；普通输出
+ *    才缓冲到 token 结束再着色（输出已生成，缓冲不产生可见延迟）。
  */
 
 type TokenKind = "command" | "flag" | "file";
+/** null=尚未判定；plain=已判定为不着色，避免后续字节再触发着色。 */
+type TokenDecision = TokenKind | "plain";
 
 const COLORS: Record<TokenKind, string> = {
   command: "96", // 亮青：命令名
@@ -43,6 +47,8 @@ function looksLikeFile(bytes: number[]): boolean {
   for (const b of bytes) text += String.fromCharCode(b);
   // URL 不是本地文件；数字/版本号也不是。
   if (text.includes("://") && !text.startsWith("file://")) return false;
+  // shell 提示符（user@host:~$、[user@host ~]#）不是文件。
+  if (/[$#%>❯›]$/.test(text)) return false;
   if (/^\d+(?:\.\d+)*$/.test(text)) return false;
   if (text.includes("/") || text.startsWith("~") || text.startsWith(".")) return true;
   return FILE_EXT_RE.test(text);
@@ -55,7 +61,7 @@ export class TerminalHighlighter {
   /** 命令行的第一个 token 已经着色。 */
   private commandTokenSeen = false;
   private token: number[] = [];
-  private tokenKind: TokenKind | null = null;
+  private tokenKind: TokenDecision | null = null;
   private tokenOpen = false;
   /** 远端最近一次 SGR 参数，用来在自定义颜色结束后还原。 */
   private sgr = "";
@@ -157,26 +163,33 @@ export class TerminalHighlighter {
         continue;
       }
 
-      this.token.push(b);
       this.appendLineByte(b);
 
-      if (this.tokenKind === null) {
-        if (this.inCommandLine && !this.commandTokenSeen) {
-          this.tokenKind = "command";
-          this.commandTokenSeen = true;
-          this.openToken(out);
-        } else if (this.inCommandLine && this.token.length === 1 && b === 0x2d) {
-          // -xxx 选项
-          this.tokenKind = "flag";
-          this.openToken(out);
-        } else if (b === 0x2f || b === 0x7e || b === 0x2e) {
-          // /path、~/path、./path
-          this.tokenKind = "file";
-          this.openToken(out);
+      if (this.inCommandLine) {
+        // 用户输入必须逐字节立即写屏。缓存到分隔符会导致字符要等空格/回车才显示。
+        // 因此命令行只在 token 首字节判定颜色；相对路径/扩展名路径不在此处着色。
+        if (this.tokenKind === null) {
+          if (!this.commandTokenSeen) {
+            this.tokenKind = "command";
+            this.commandTokenSeen = true;
+            this.openToken(out);
+          } else if (b === 0x2d) {
+            this.tokenKind = "flag";
+            this.openToken(out);
+          } else if (b === 0x2f || b === 0x7e || b === 0x2e) {
+            this.tokenKind = "file";
+            this.openToken(out);
+          } else {
+            this.tokenKind = "plain";
+          }
         }
+        out.push(b);
+      } else {
+        // 普通输出整块到达，缓冲到 token 结束再判定文件，避免把提示符
+        // （例如 user@host:~$）里的 ~ 误判成路径。
+        this.token.push(b);
+        if (this.token.length >= MAX_TOKEN) this.flushToken(out, true);
       }
-
-      if (this.token.length >= MAX_TOKEN) this.flushToken(out, true);
     }
 
     return Uint8Array.from(out);
@@ -236,19 +249,21 @@ export class TerminalHighlighter {
   }
 
   private openToken(out: number[]): void {
-    if (this.tokenOpen || this.tokenKind === null) return;
+    if (this.tokenOpen || this.tokenKind === null || this.tokenKind === "plain") return;
     this.tokenOpen = true;
     const prefix = `\x1b[${COLORS[this.tokenKind]}m`;
     for (const ch of prefix) out.push(ch.charCodeAt(0));
   }
 
   private flushToken(out: number[], checkFile: boolean): void {
-    if (this.token.length === 0) return;
-    if (this.tokenKind === null && checkFile && looksLikeFile(this.token)) {
-      this.tokenKind = "file";
-      this.openToken(out);
+    if (this.token.length > 0) {
+      if (this.tokenKind === null && checkFile && looksLikeFile(this.token)) {
+        this.tokenKind = "file";
+        this.openToken(out);
+      }
+      for (const b of this.token) out.push(b);
     }
-    for (const b of this.token) out.push(b);
+    // 命令行的 token 已逐字节写出，这里只负责在结束时恢复原 SGR。
     if (this.tokenOpen) {
       const restore = `\x1b[${this.sgr || "0"}m`;
       for (const ch of restore) out.push(ch.charCodeAt(0));
