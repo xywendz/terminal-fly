@@ -132,3 +132,44 @@ func TestListHistoryPageFilterIsPagedAfterMatching(t *testing.T) {
 		t.Fatal("分页结果出现重复条目")
 	}
 }
+
+func TestRecordCommandSkipsSensitiveCommands(t *testing.T) {
+	a := newTestApp(t)
+	sensitive := []string{
+		"PASSWORD=hunter2",
+		"export AWS_SECRET_ACCESS_KEY=abc123",
+		"curl -u alice:s3cr3t https://example.com",
+		"git clone https://alice:s3cr3t@example.com/repo.git",
+		"mysql -uroot -p123456",
+		"sshpass -p hunter2 ssh user@host",
+		"docker login -u alice -p s3cr3t",
+		"htpasswd -bn user secret",
+		"echo hunter2 | sudo -S apt update",
+	}
+	for _, cmd := range sensitive {
+		if _, err := a.RecordCommand(RecordInput{Command: cmd, Source: "test"}); err != nil {
+			t.Fatalf("写入 %q 失败: %v", cmd, err)
+		}
+	}
+	items, err := a.ListHistory("", 0)
+	if err != nil {
+		t.Fatalf("读取历史失败: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("敏感命令不应写入历史，实际 %d 条: %+v", len(items), items)
+	}
+
+	// 对照：只是提到 password 的普通命令仍要记录，避免过滤过度。
+	for _, cmd := range []string{"grep -i password /etc/passwd", "echo hello"} {
+		if _, err := a.RecordCommand(RecordInput{Command: cmd, Source: "test"}); err != nil {
+			t.Fatalf("写入普通命令 %q 失败: %v", cmd, err)
+		}
+	}
+	items, err = a.ListHistory("", 0)
+	if err != nil {
+		t.Fatalf("读取历史失败: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("普通命令应被记录，实际 %d 条", len(items))
+	}
+}

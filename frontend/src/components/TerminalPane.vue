@@ -143,6 +143,8 @@ function buildTerminal() {
     const screenEvent = altScreen?.feed(bytes) ?? 0;
     if (screenEvent === 1) tracker?.suspend();
     else if (screenEvent === -1) tracker?.resume();
+    // 密码提示出现在输出里时，让 CommandTracker 跳过紧随其后的输入行。
+    tracker?.observeOutput(bytes);
     trackTerminalOutput(props.session.id, bytes);
     term?.write(bytes);
   });

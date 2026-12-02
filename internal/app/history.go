@@ -1,6 +1,7 @@
 package app
 
 import (
+	"regexp"
 	"strings"
 	"time"
 
@@ -70,6 +71,30 @@ func (a *App) ListHistoryPage(keyword string, offset, limit int) (HistoryPage, e
 // DefaultHistoryPageSize 是未指定 limit 时的默认页大小。
 const DefaultHistoryPageSize = 200
 
+// 明文口令/令牌的高置信模式。与前端 CommandTracker 保持一致，作为服务端兜底：
+// 即使调用方漏过了前端过滤，也不会把敏感信息写进历史文件。
+var sensitiveCommandPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(?:^|[\s;&|])(?:export\s+)?[A-Za-z0-9_]*(?:PASS(?:WORD|WD|PHRASE)?|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIAL)[A-Za-z0-9_]*\s*=\s*(?:"[^"]*"|'[^']*'|\S+)`),
+	regexp.MustCompile(`(?i)(?:^|\s)--(?:password|passphrase|token|secret|api[-_]?key|access[-_]?key)(?:=|\s)(?:"[^"]*"|'[^']*'|\S+)`),
+	regexp.MustCompile(`://[^/\s:@]+:[^/\s@]+@`),
+	regexp.MustCompile(`(?i)(?:^|\s)(?:curl|wget)\b[^\n]*(?:-u|--user)(?:=|\s)(?:"[^"]*"|'[^']*'|[^\s/]+:[^\s@]+)`),
+	regexp.MustCompile(`(?i)(?:^|\s)sshpass\b`),
+	regexp.MustCompile(`(?i)(?:^|\s)(?:mysql|mariadb|mysqladmin)\b[^\n]*\s-p\S+`),
+	regexp.MustCompile(`(?i)(?:^|\s)docker\s+login\b[^\n]*(?:-p|--password)(?:=|\s)`),
+	regexp.MustCompile(`(?i)(?:^|\s)htpasswd\b[^\n]*-[bB]`),
+	regexp.MustCompile(`(?i)\b(?:echo|printf)\b[^\n|]*\|\s*(?:sudo\s+-S|su)\b`),
+}
+
+// isSensitiveCommand 判断命令是否直接包含明文口令或令牌。
+func isSensitiveCommand(cmd string) bool {
+	for _, re := range sensitiveCommandPatterns {
+		if re.MatchString(cmd) {
+			return true
+		}
+	}
+	return false
+}
+
 // RecordCommand 追加一条命令历史。
 //
 // 去重策略：同一次回车可能因为终端的 CR/LF 被上报两次，因此对"同一会话、
@@ -82,6 +107,10 @@ func (a *App) RecordCommand(in RecordInput) (domain.HistoryEntry, error) {
 	}
 	// 纯控制字符（例如只按了 Ctrl+C）不记录。
 	if isControlOnly(cmd) {
+		return domain.HistoryEntry{}, nil
+	}
+	// 服务端兜底：明文口令/令牌一律不落盘。交互提示型密码由前端跳过上报。
+	if isSensitiveCommand(cmd) {
 		return domain.HistoryEntry{}, nil
 	}
 
@@ -177,9 +206,9 @@ type HistoryPage struct {
 }
 
 type HistoryStats struct {
-	Total   int `json:"total"`
-	Today   int `json:"today"`
-	Hosts   int `json:"hosts"`
+	Total int `json:"total"`
+	Today int `json:"today"`
+	Hosts int `json:"hosts"`
 }
 
 // GetHistoryStats 统计历史总量、今日数量与涉及主机数。
