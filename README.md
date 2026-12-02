@@ -243,3 +243,7 @@ Release；已安装的客户端会在下次检查时收到更新。
 ## 许可证
 
 MIT
+
+## 开发
+-- 删除远程tag
+git push origin :v1.0.3
