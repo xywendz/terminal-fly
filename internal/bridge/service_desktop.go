@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || darwin
 
 package bridge
 
@@ -12,7 +12,8 @@ import (
 //
 // application.NewService 的调用必须留在本包内：wails3 的绑定生成器靠它推断
 // 服务类型，方法 ID 由 "包路径.结构体.方法名" 计算，与文件位置无关。
-// 该文件带 windows 构建标签，非 Windows 平台编译时不会引入 wails 的 GUI 后端。
+// 该文件在 Windows/macOS 构建时引入；其它平台（如 CI 的 Linux runner）不编译，
+// 避免 `go test ./internal/...` 依赖 WebKit/GTK 等 GUI 系统库。
 func NewService(a *app.App, version string) application.Service {
 	b := New(a, version)
 	return application.NewService(b)
