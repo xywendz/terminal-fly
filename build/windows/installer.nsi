@@ -7,13 +7,14 @@
 ; 旧版本写的是 ..\dist\...，从 CI 的仓库根目录调用时指向了上一级目录，
 ; 导致 "File: no files found"。
 
+; 安装包/卸载程序图标：由 build/gui.ps1 从仓库根目录 logo.png 生成。
+; 用 ${__FILEDIR__} 固定为脚本所在目录，避免 makensis 工作目录不同导致
+; 找不到 icon.ico 而回退到 NSIS 默认图标。MUI_ICON 必须在页面宏之前定义。
+!define MUI_ICON "${__FILEDIR__}\icon.ico"
+!define MUI_UNICON "${__FILEDIR__}\icon.ico"
+
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
-
-; 安装包/卸载程序图标：由 build/gui.ps1 从仓库根目录 logo.png 生成。
-; 不定义 MUI_ICON 时 NSIS 会用自带默认图标，导致安装包不显示项目图标。
-!define MUI_ICON "icon.ico"
-!define MUI_UNICON "icon.ico"
 
 !define APP_NAME "terminal-fly"
 !define APP_EXE "terminal-fly-gui.exe"
