@@ -578,10 +578,6 @@ const statusText = computed(() => {
   <div class="app">
     <!-- 全局工具栏：右侧按钮切换收藏 / 历史侧栏，设置也从这里打开。 -->
     <header class="toolbar">
-      <div class="toolbar__brand">
-        <Icon name="terminal" :size="15" />
-        <strong>terminal-fly</strong>
-      </div>
       <span class="toolbar__sep" />
       <span class="toolbar__meta faint">{{ ws.hosts.length }} 台主机 · {{ ws.sessions.length }} 个会话</span>
       <div class="toolbar__spacer" />
