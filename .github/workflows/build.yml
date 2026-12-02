@@ -106,7 +106,8 @@ jobs:
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
 
       - name: Build GUI and DMG
-        run: ./build/gui.sh
+        # 用 bash 显式调用，避免依赖 Git 可执行位（检出时可能丢失 +x）。
+        run: bash ./build/gui.sh
 
       - name: Verify artifacts
         run: |
