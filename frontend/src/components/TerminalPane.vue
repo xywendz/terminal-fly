@@ -15,6 +15,7 @@ import { onTerminalData } from "../runtime/terminalBus";
 import { AltScreenDetector } from "../utils/altScreen";
 import { textToB64 } from "../utils/base64";
 import { CommandTracker } from "../utils/commandTracker";
+import { TerminalHighlighter } from "../utils/terminalHighlighter";
 import Icon from "./ui/Icon.vue";
 
 const props = defineProps<{
@@ -32,7 +33,9 @@ let fitAddon: FitAddon | null = null;
 let resizeObserver: ResizeObserver | null = null;
 let unsubscribe: (() => void) | null = null;
 let tracker: CommandTracker | null = null;
+let highlighter: TerminalHighlighter | null = null;
 let altScreen: AltScreenDetector | null = null;
+let inAltScreen = false;
 let fitTimer = 0;
 
 const fontSize = computed(() => props.preferences?.font_size ?? 14);
@@ -136,17 +139,27 @@ function buildTerminal() {
   });
 
   tracker = new CommandTracker();
+  highlighter = new TerminalHighlighter();
   altScreen = new AltScreenDetector();
   unsubscribe = onTerminalData(props.session.id, (bytes) => {
     // less / vim 等全屏程序期间暂停采集；退出时清掉残留按键，
     // 否则 q、/ 之类的字符会拼到下一条 shell 命令前面。
     const screenEvent = altScreen?.feed(bytes) ?? 0;
-    if (screenEvent === 1) tracker?.suspend();
-    else if (screenEvent === -1) tracker?.resume();
+    if (screenEvent === 1) {
+      inAltScreen = true;
+      tracker?.suspend();
+      highlighter?.reset();
+    } else if (screenEvent === -1) {
+      inAltScreen = false;
+      tracker?.resume();
+      highlighter?.reset();
+    }
     // 密码提示出现在输出里时，让 CommandTracker 跳过紧随其后的输入行。
     tracker?.observeOutput(bytes);
     trackTerminalOutput(props.session.id, bytes);
-    term?.write(bytes);
+    // 历史/目录跟踪都用原始字节；只有写屏数据做词法着色。
+    const rendered = highlighter?.transform(bytes, !inAltScreen) ?? bytes;
+    term?.write(rendered);
   });
 
   nextTick(() => {

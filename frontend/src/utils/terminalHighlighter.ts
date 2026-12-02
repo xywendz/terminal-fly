@@ -1,0 +1,270 @@
+/**
+ * 终端输出着色器。
+ *
+ * 在 xterm.write 之前对后端送来的字节流做轻量词法着色：提示符后的命令行
+ * 给命令名/选项上色，普通输出里的文件路径给文件名上色。
+ *
+ * 设计约束：
+ * 1. 字节级处理，避免把任意 UTF-8 / 二进制输出解码成字符串造成损坏。
+ * 2. 所有控制序列原样透传；只插入 SGR，并在 token 结束后恢复原 SGR 状态。
+ * 3. 备用屏幕、二进制密度高的 chunk 直接透传，避免影响 vim/less/zmodem。
+ * 4. token 与转义序列都可能跨 chunk，保留必要状态，保证半截数据不被误判。
+ */
+
+type TokenKind = "command" | "flag" | "file";
+
+const COLORS: Record<TokenKind, string> = {
+  command: "96", // 亮青：命令名
+  flag: "93", // 亮黄：选项
+  file: "94", // 亮蓝：路径/文件名
+};
+
+const MAX_LINE = 4096;
+const MAX_TOKEN = 256;
+
+/** 行尾出现这些符号加空格，认为接下来是用户输入的命令行。 */
+const PROMPT_RE = /[$#%>❯›][ \t]+$/;
+
+/** 只给常见扩展名着色，避免把版本号、日期、普通单词当成文件。 */
+const FILE_EXT_RE =
+  /\.(?:ts|tsx|js|jsx|mjs|cjs|json|go|mod|sum|md|txt|rst|png|jpe?g|gif|svg|webp|pdf|zip|tar|gz|bz2|xz|sh|bash|ps1|bat|cmd|yml|yaml|toml|ini|conf|cfg|log|html?|css|scss|vue|db|sqlite3?|exe|dll|so|dylib|lock|env|gitignore)$/i;
+
+const decoder = new TextDecoder("utf-8");
+/** 提示符常带颜色重置码，识别前剔除 ANSI，避免行尾匹配失效。 */
+const ANSI_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\)|[@-_])/g;
+
+function isWhitespace(b: number): boolean {
+  return b === 0x20 || b === 0x09;
+}
+
+function looksLikeFile(bytes: number[]): boolean {
+  if (bytes.length === 0) return false;
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  // URL 不是本地文件；数字/版本号也不是。
+  if (text.includes("://") && !text.startsWith("file://")) return false;
+  if (/^\d+(?:\.\d+)*$/.test(text)) return false;
+  if (text.includes("/") || text.startsWith("~") || text.startsWith(".")) return true;
+  return FILE_EXT_RE.test(text);
+}
+
+export class TerminalHighlighter {
+  private line: number[] = [];
+  /** 当前行已识别到提示符，后续 token 属于命令行。 */
+  private inCommandLine = false;
+  /** 命令行的第一个 token 已经着色。 */
+  private commandTokenSeen = false;
+  private token: number[] = [];
+  private tokenKind: TokenKind | null = null;
+  private tokenOpen = false;
+  /** 远端最近一次 SGR 参数，用来在自定义颜色结束后还原。 */
+  private sgr = "";
+  /** 跨 chunk 未完整的转义序列。 */
+  private pendingEscape: number[] = [];
+
+  reset(): void {
+    this.line = [];
+    this.inCommandLine = false;
+    this.commandTokenSeen = false;
+    this.token = [];
+    this.tokenKind = null;
+    this.tokenOpen = false;
+    this.sgr = "";
+    this.pendingEscape = [];
+  }
+
+  /** 把一段终端输出转换成带高亮 SGR 的字节流；enabled=false 时原样返回。 */
+  transform(bytes: Uint8Array, enabled = true): Uint8Array {
+    if (!enabled || bytes.length === 0) {
+      this.reset();
+      return bytes;
+    }
+    if (this.looksBinary(bytes)) {
+      this.reset();
+      return bytes;
+    }
+
+    const out: number[] = [];
+    let start = 0;
+
+    // 先尝试补齐上一块未完成的转义序列。
+    if (this.pendingEscape.length > 0) {
+      const oldLength = this.pendingEscape.length;
+      const merged = [...this.pendingEscape, ...bytes];
+      const end = this.escapeEnd(merged, 0);
+      if (end < 0) {
+        this.pendingEscape = merged;
+        for (const b of bytes) {
+          out.push(b);
+          this.appendLineByte(b);
+        }
+        return Uint8Array.from(out);
+      }
+      // 上一块已经输出过 pendingEscape，这里只补发新到的那部分字节。
+      // merged 中新增部分的起点是 oldLength；而新 chunk 里已消费的字节数是 end-oldLength。
+      const emitFrom = oldLength;
+      for (let i = emitFrom; i < end; i += 1) out.push(merged[i]!);
+      this.recordSgr(merged, 0, end);
+      this.appendLine(merged, emitFrom, end);
+      this.pendingEscape = [];
+      start = end - oldLength;
+    }
+
+    for (let i = start; i < bytes.length; i += 1) {
+      const b = bytes[i]!;
+
+      if (b === 0x1b) {
+        this.flushToken(out, true);
+        const end = this.escapeEnd(bytes, i);
+        if (end < 0) {
+          // 序列被 chunk 截断：原样保留，等下一块补齐后再解析。
+          this.pendingEscape = Array.from(bytes.slice(i));
+          for (let j = i; j < bytes.length; j += 1) {
+            out.push(bytes[j]!);
+            this.appendLineByte(bytes[j]!);
+          }
+          break;
+        }
+        for (let j = i; j < end; j += 1) out.push(bytes[j]!);
+        this.recordSgr(bytes, i, end);
+        this.appendLine(bytes, i, end);
+        i = end - 1;
+        continue;
+      }
+
+      if (b === 0x0a) {
+        // LF：结束当前行。
+        this.flushToken(out, true);
+        out.push(b);
+        this.line = [];
+        this.inCommandLine = false;
+        this.commandTokenSeen = false;
+        continue;
+      }
+
+      if (b === 0x0d) {
+        this.flushToken(out, true);
+        out.push(b);
+        this.appendLineByte(b);
+        continue;
+      }
+
+      if (isWhitespace(b)) {
+        this.flushToken(out, true);
+        out.push(b);
+        this.appendLineByte(b);
+        this.detectPrompt();
+        continue;
+      }
+
+      this.token.push(b);
+      this.appendLineByte(b);
+
+      if (this.tokenKind === null) {
+        if (this.inCommandLine && !this.commandTokenSeen) {
+          this.tokenKind = "command";
+          this.commandTokenSeen = true;
+          this.openToken(out);
+        } else if (this.inCommandLine && this.token.length === 1 && b === 0x2d) {
+          // -xxx 选项
+          this.tokenKind = "flag";
+          this.openToken(out);
+        } else if (b === 0x2f || b === 0x7e || b === 0x2e) {
+          // /path、~/path、./path
+          this.tokenKind = "file";
+          this.openToken(out);
+        }
+      }
+
+      if (this.token.length >= MAX_TOKEN) this.flushToken(out, true);
+    }
+
+    return Uint8Array.from(out);
+  }
+
+  /** 返回转义序列的结束下标（不含）；数据不完整时返回 -1。 */
+  private escapeEnd(bytes: ArrayLike<number>, start: number): number {
+    if (start + 1 >= bytes.length) return -1;
+    const second = bytes[start + 1]!;
+
+    if (second === 0x5b) {
+      // CSI: ESC [ params final
+      for (let i = start + 2; i < bytes.length; i += 1) {
+        const b = bytes[i]!;
+        if (b >= 0x40 && b <= 0x7e) return i + 1;
+      }
+      return -1;
+    }
+
+    if (second === 0x5d) {
+      // OSC: ESC ] payload BEL 或 ESC \
+      for (let i = start + 2; i < bytes.length; i += 1) {
+        if (bytes[i] === 0x07) return i + 1;
+        if (bytes[i] === 0x1b && bytes[i + 1] === 0x5c) return i + 2;
+        if (bytes[i + 1] === undefined) return -1;
+      }
+      return -1;
+    }
+
+    // 其它两字节转义序列。
+    return start + 2;
+  }
+
+  private recordSgr(bytes: ArrayLike<number>, start: number, end: number): void {
+    if (bytes[start + 1] !== 0x5b || bytes[end - 1] !== 0x6d) return;
+    let params = "";
+    for (let i = start + 2; i < end - 1; i += 1) params += String.fromCharCode(bytes[i]!);
+    this.sgr = params;
+  }
+
+  private appendLine(bytes: ArrayLike<number>, start: number, end: number): void {
+    for (let i = start; i < end; i += 1) this.appendLineByte(bytes[i]!);
+  }
+
+  private appendLineByte(b: number): void {
+    this.line.push(b);
+    if (this.line.length > MAX_LINE * 2) this.line = this.line.slice(-MAX_LINE);
+  }
+
+  private detectPrompt(): void {
+    if (this.inCommandLine || this.line.length === 0 || this.line.length > MAX_LINE) return;
+    const text = decoder.decode(Uint8Array.from(this.line)).replace(ANSI_RE, "");
+    if (PROMPT_RE.test(text)) {
+      this.inCommandLine = true;
+      this.commandTokenSeen = false;
+    }
+  }
+
+  private openToken(out: number[]): void {
+    if (this.tokenOpen || this.tokenKind === null) return;
+    this.tokenOpen = true;
+    const prefix = `\x1b[${COLORS[this.tokenKind]}m`;
+    for (const ch of prefix) out.push(ch.charCodeAt(0));
+  }
+
+  private flushToken(out: number[], checkFile: boolean): void {
+    if (this.token.length === 0) return;
+    if (this.tokenKind === null && checkFile && looksLikeFile(this.token)) {
+      this.tokenKind = "file";
+      this.openToken(out);
+    }
+    for (const b of this.token) out.push(b);
+    if (this.tokenOpen) {
+      const restore = `\x1b[${this.sgr || "0"}m`;
+      for (const ch of restore) out.push(ch.charCodeAt(0));
+    }
+    this.token = [];
+    this.tokenKind = null;
+    this.tokenOpen = false;
+  }
+
+  /** 控制字符过密时按二进制处理，避免误伤 zmodem / 非文本协议。 */
+  private looksBinary(bytes: Uint8Array): boolean {
+    let control = 0;
+    for (const b of bytes) {
+      if (b === 0x1b || b === 0x09 || b === 0x0a || b === 0x0d) continue;
+      if (b < 0x20 || b === 0x7f) control += 1;
+    }
+    return control > Math.max(2, bytes.length * 0.05);
+  }
+}
