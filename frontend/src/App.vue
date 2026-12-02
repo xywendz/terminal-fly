@@ -11,6 +11,7 @@ import type {
   SessionLogEvent,
   TerminalDataEvent,
 } from "./api/types";
+import BatchPanel from "./components/BatchPanel.vue";
 import FavoritesPanel from "./components/FavoritesPanel.vue";
 import HistoryPanel from "./components/HistoryPanel.vue";
 import HostDialog from "./components/HostDialog.vue";
@@ -64,10 +65,10 @@ const sidebarStyle = computed(() => ({
   width: `${sidebarCollapsed.value ? SIDEBAR_RAIL_WIDTH : dragWidth.value}px`,
 }));
 
-// ---------- 右侧面板（收藏 / 历史） ----------
+// ---------- 右侧面板（收藏 / 历史 / 批量执行） ----------
 // 参考 db-fly：工具栏右侧按钮切换一个与主工作区并排的侧栏，
-// 收藏/历史不再占据整个主区域，终端或传输始终留在左侧。
-type RightPanel = "none" | "favorites" | "history";
+// 这些面板不再占据整个主区域，终端或传输始终留在左侧。
+type RightPanel = "none" | "favorites" | "history" | "batch";
 const rightPanel = ref<RightPanel>("none");
 const rightWidth = ref(400);
 const rightDragWidth = ref(rightWidth.value);
@@ -84,6 +85,11 @@ function toggleRightPanel(which: Exclude<RightPanel, "none">) {
   rightPanel.value = rightPanel.value === which ? "none" : which;
   rightDragWidth.value = rightWidth.value;
   nextTick(() => tabs.value?.fitAll());
+}
+
+/** 批量执行开始时切回终端，方便查看各连接的命令输出。 */
+function onBatchExecute() {
+  ws.view = "terminal";
 }
 
 function toggleSidebar() {
@@ -488,7 +494,7 @@ function sendToTerminal(command: string, execute: boolean) {
 
 // ---------- 快捷键与命令面板 ----------
 function onGlobalKeydown(event: KeyboardEvent) {
-  // Alt+F / Alt+H 与 db-fly 一致：切换右侧收藏 / 历史面板。
+  // Alt+F / Alt+H 与 db-fly 一致：切换右侧收藏 / 历史面板；Alt+M 打开批量执行。
   if (event.altKey && !event.ctrlKey && !event.metaKey) {
     const key = event.key.toLowerCase();
     if (key === "f") {
@@ -499,6 +505,11 @@ function onGlobalKeydown(event: KeyboardEvent) {
     if (key === "h") {
       event.preventDefault();
       toggleRightPanel("history");
+      return;
+    }
+    if (key === "m") {
+      event.preventDefault();
+      toggleRightPanel("batch");
       return;
     }
   }
@@ -597,6 +608,14 @@ const statusText = computed(() => {
       >
         <Icon name="history" :size="14" /> 历史
       </button>
+      <button
+        class="toolbar__btn"
+        :class="{ 'toolbar__btn--active': rightPanel === 'batch' }"
+        title="批量执行 (Alt+M)：向多个已打开连接发送相同命令"
+        @click="toggleRightPanel('batch')"
+      >
+        <Icon name="play" :size="14" /> 批量
+      </button>
       <span class="toolbar__sep" />
       <button class="toolbar__btn toolbar__btn--icon" title="设置 (Ctrl+,)" @click="settingsOpen = true">
         <Icon name="settings" :size="15" />
@@ -679,7 +698,7 @@ const statusText = computed(() => {
         </template>
       </main>
 
-      <!-- 收藏 / 历史作为右侧面板与主工作区分栏显示，不再占满主区域。 -->
+      <!-- 收藏 / 历史 / 批量执行作为右侧面板与主工作区分栏显示，不再占满主区域。 -->
       <template v-if="rightPanel !== 'none'">
         <div
           class="right-splitter"
@@ -691,8 +710,16 @@ const statusText = computed(() => {
           <span class="right-splitter__line" />
         </div>
         <aside class="right-panel" :style="rightPanelStyle">
+          <BatchPanel
+            v-if="rightPanel === 'batch'"
+            :sessions="ws.sessions"
+            :active-session-id="ws.activeSessionId"
+            :preferences="preferences"
+            :active="true"
+            @execute="onBatchExecute"
+          />
           <HistoryPanel
-            v-if="rightPanel === 'history'"
+            v-else-if="rightPanel === 'history'"
             :has-session="hasSession"
             :active="true"
             @send="sendToTerminal"

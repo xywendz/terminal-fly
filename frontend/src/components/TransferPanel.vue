@@ -10,7 +10,7 @@ import type {
   SessionInfo,
   TransferTask,
 } from "../api/types";
-import { ensureSessionCwd, setSessionCwd } from "../runtime/sessionCwd";
+import { ensureSessionCwd, getSessionCwd, setSessionCwd } from "../runtime/sessionCwd";
 import { confirmAction } from "../stores/confirm";
 import { useToastStore } from "../stores/toast";
 import { formatBytes, formatRelative, formatSpeed } from "../utils/format";
@@ -32,6 +32,8 @@ const targetSessionId = ref(props.activeSessionId);
 const currentPath = ref("");
 const entries = ref<RemoteEntry[]>([]);
 const selected = ref<Set<string>>(new Set());
+/** 勾选框默认隐藏，点“选择”后才显示；选中集合始终保留，下载流程不变。 */
+const selectMode = ref(false);
 const loading = ref(false);
 const recursive = ref(true);
 const tasks = ref<TransferTask[]>([]);
@@ -104,8 +106,11 @@ async function openTargetDirectory() {
     return;
   }
   const expected = session.id;
+  // 先把已跟踪到的目录填进地址栏，远程列表加载期间用户也能看到当前路径。
+  currentPath.value = getSessionCwd(session.id);
   const path = await ensureSessionCwd(session);
   if (target.value?.id !== expected) return; // 期间用户换了连接
+  currentPath.value = path;
   await browse(path, true);
 }
 
@@ -173,6 +178,19 @@ function toggleSelect(entry: RemoteEntry) {
   if (next.has(entry.path)) next.delete(entry.path);
   else next.add(entry.path);
   selected.value = next;
+}
+
+/** 非选择模式下单击行不改动选中项；双击仍可进入目录。 */
+function onRowClick(entry: RemoteEntry) {
+  if (selectMode.value) toggleSelect(entry);
+}
+
+function toggleSelectMode() {
+  selectMode.value = !selectMode.value;
+}
+
+function clearSelection() {
+  selected.value = new Set();
 }
 
 function selectAll() {
@@ -416,7 +434,7 @@ function percent(task: TransferTask): number {
             spellcheck="false"
             @keyup.enter="browse(($event.target as HTMLInputElement).value)"
           />
-          <button class="icon-btn" title="全选" @click="selectAll">
+          <button v-if="selectMode" class="icon-btn" title="全选/取消全选" @click="selectAll">
             <Icon name="check" :size="14" />
           </button>
         </div>
@@ -432,10 +450,11 @@ function percent(task: TransferTask): number {
             :key="entry.path"
             class="frow"
             :class="{ 'frow--selected': selected.has(entry.path) }"
-            @click="toggleSelect(entry)"
+            @click="onRowClick(entry)"
             @dblclick="enter(entry)"
           >
             <input
+              v-if="selectMode"
               type="checkbox"
               class="frow__check"
               :checked="selected.has(entry.path)"
@@ -455,6 +474,15 @@ function percent(task: TransferTask): number {
           <button class="btn btn--primary btn--sm" :disabled="!canBrowse" @click="pickUpload">
             <Icon name="upload" :size="13" /> 上传
           </button>
+          <button
+            class="btn btn--sm"
+            :class="{ 'btn--primary': selectMode }"
+            :disabled="!canBrowse"
+            :title="selectMode ? '隐藏勾选框（保留已选文件）' : '显示勾选框以选择要下载的文件'"
+            @click="toggleSelectMode"
+          >
+            <Icon name="check" :size="13" /> {{ selectMode ? "完成选择" : "选择" }}
+          </button>
           <button class="btn btn--sm" :disabled="selectedPaths.length === 0" @click="download">
             <Icon name="download" :size="13" /> 下载
           </button>
@@ -467,6 +495,14 @@ function percent(task: TransferTask): number {
             @click="removeRemote"
           >
             <Icon name="trash" :size="13" /> 删除
+          </button>
+          <button
+            v-if="selectedPaths.length > 0"
+            class="btn btn--sm btn--ghost"
+            title="清空已选文件"
+            @click="clearSelection"
+          >
+            已选 {{ selectedPaths.length }} · 清空
           </button>
           <div class="spacer" />
           <span class="faint xfer__hint">
