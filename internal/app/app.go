@@ -26,12 +26,13 @@ type Emitter interface {
 
 // 事件名常量，前端订阅时使用。
 const (
-	EventTerminalData   = "terminal:data"
-	EventTerminalState  = "terminal:state"
-	EventTransferState  = "transfer:state"
-	EventTransferTask   = "transfer:task"
-	EventHostKey        = "hostkey:event"
-	EventNotify         = "app:notify"
+	EventTerminalData  = "terminal:data"
+	EventTerminalState = "terminal:state"
+	EventSessionLog    = "session:log"
+	EventTransferState = "transfer:state"
+	EventTransferTask  = "transfer:task"
+	EventHostKey       = "hostkey:event"
+	EventNotify        = "app:notify"
 )
 
 // Options 是构造 App 所需的运行时信息。

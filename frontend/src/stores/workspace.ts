@@ -8,6 +8,11 @@ import type {
   SessionInfo,
   Settings,
 } from "../api/types";
+import {
+  beginConnect,
+  completeConnect,
+  failConnect,
+} from "../runtime/connectLog";
 import { useToastStore } from "./toast";
 
 export type MainView = "terminal" | "favorites" | "history" | "transfer";
@@ -140,22 +145,59 @@ export const useWorkspaceStore = defineStore("workspace", {
       }
     },
 
+    /**
+     * 打开连接：先创建"连接日志"占位标签页，让用户立刻有反馈；
+     * SSH 建链完成后再替换为真实终端会话，失败则保留日志并标记错误。
+     */
     async openSession(host: Host, cols = 120, rows = 32) {
       const toast = useToastStore();
+      const logId = `log_${Math.random().toString(36).slice(2, 10)}`;
+      const placeholder: SessionInfo = {
+        id: logId,
+        host_id: host.id,
+        host_name: host.name,
+        address: host.address,
+        username: host.username,
+        title: host.name,
+        status: "connecting",
+        cols: 0,
+        rows: 0,
+        started_at: new Date().toISOString(),
+        exit_reason: "",
+        transferring: false,
+      };
+      beginConnect(logId);
+      this.sessions.push(placeholder);
+      this.activeSessionId = logId;
+      this.view = "terminal";
+      void this.refreshHosts();
+
       try {
         const info = await api.openSession({
           host_id: host.id,
           cols,
           rows,
           title: host.name,
+          log_id: logId,
         });
-        this.sessions.push(info);
+        const idx = this.sessions.findIndex((s) => s.id === logId);
+        if (idx >= 0) this.sessions[idx] = info;
+        else this.sessions.push(info);
         this.activeSessionId = info.id;
-        this.view = "terminal";
-        void this.refreshHosts();
+        completeConnect(logId, info.id);
         return info;
       } catch (err) {
-        toast.error(`连接 ${host.name} 失败：${toAppError(err).message}`);
+        const message = `连接 ${host.name} 失败：${toAppError(err).message}`;
+        failConnect(logId, message);
+        const idx = this.sessions.findIndex((s) => s.id === logId);
+        if (idx >= 0) {
+          this.sessions[idx] = {
+            ...placeholder,
+            status: "error",
+            exit_reason: toAppError(err).message,
+          };
+        }
+        toast.error(message);
         return null;
       }
     },

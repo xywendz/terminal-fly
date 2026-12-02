@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { Dialogs } from "@wailsio/runtime";
+import { Browser, Dialogs } from "@wailsio/runtime";
 import { ref, watch } from "vue";
 
 import { api, requestUpdateCheck, toAppError } from "../api/client";
 import type { HostKeyPolicy, Preferences, Settings } from "../api/types";
 import { confirmAction } from "../stores/confirm";
 import { useToastStore } from "../stores/toast";
+import { useWorkspaceStore } from "../stores/workspace";
 import Icon from "./ui/Icon.vue";
 import Modal from "./ui/Modal.vue";
+
+const ws = useWorkspaceStore();
 
 const props = defineProps<{ open: boolean; settings: Settings | null }>();
 const emit = defineEmits<{ close: []; saved: [prefs: Preferences] }>();
@@ -59,6 +62,16 @@ async function pickDir(field: "download_dir" | "upload_dir") {
     if (dir) prefs.value[field] = dir;
   } catch {
     /* 用户取消 */
+  }
+}
+
+/** 打开项目仓库地址（About 区展示），失败时退回系统默认浏览器打开。 */
+async function openRepo() {
+  const url = ws.info?.repository ?? "https://github.com/xywendz/terminal-fly";
+  try {
+    await Browser.OpenURL(url);
+  } catch {
+    window.open(url, "_blank");
   }
 }
 
@@ -225,6 +238,13 @@ async function forgetHost(address: string) {
             <span class="dim">数据目录</span>
             <span class="mono truncate">{{ props.settings?.data_dir || "—" }}</span>
           </div>
+          <div class="kv">
+            <span class="dim">仓库</span>
+            <button class="about__repo mono" title="在浏览器中打开 GitHub 仓库" @click="openRepo">
+              <Icon name="link" :size="12" />
+              {{ ws.info?.repository || "https://github.com/xywendz/terminal-fly" }}
+            </button>
+          </div>
           <button class="btn btn--sm" @click="requestUpdateCheck">
             <Icon name="refresh" :size="13" /> 检查更新
           </button>
@@ -321,5 +341,20 @@ async function forgetHost(address: string) {
 .about .kv span:first-child {
   width: 68px;
   flex-shrink: 0;
+}
+
+.about__repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.about__repo:hover {
+  text-decoration: underline;
 }
 </style>

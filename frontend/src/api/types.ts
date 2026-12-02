@@ -5,9 +5,19 @@
 export type AuthMethod = "password" | "key" | "agent" | "keyboard-interactive";
 export type HostKeyPolicy = "strict" | "tofu" | "insecure";
 export type SessionStatus = "connecting" | "active" | "closed" | "error";
+export type SessionLogLevel = "info" | "success" | "error";
 export type TransferDirection = "upload" | "download";
 export type TransferStatus = "pending" | "running" | "done" | "failed" | "canceled";
 export type KeyType = "ed25519" | "rsa-2048" | "rsa-4096" | "ecdsa-p256";
+
+/** 连接日志事件：会话建立前由 log_id 关联占位标签页。 */
+export interface SessionLogEvent {
+  log_id: string;
+  session_id: string;
+  time: string;
+  level: SessionLogLevel;
+  message: string;
+}
 
 export interface Host {
   id: string;
@@ -229,6 +239,7 @@ export interface AppInfo {
   version: string;
   data_dir: string;
   cipher_name: string;
+  repository: string;
 }
 
 export interface TestHostResult {

@@ -28,6 +28,9 @@ const (
 	checksumAsset = "checksums.txt"
 	assetNameBase = "terminal-fly-gui"
 
+	// Repository 是仓库的对外地址，供设置页"关于"展示；与更新检查共用一份配置。
+	Repository = "https://github.com/" + repository
+
 	checkInterval = 6 * time.Hour
 	checkTimeout  = 10 * time.Minute
 	helperTimeout = 45 * time.Second

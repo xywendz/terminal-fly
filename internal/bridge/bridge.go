@@ -13,6 +13,7 @@ import (
 
 	"github.com/xywendz/terminal-fly/internal/app"
 	"github.com/xywendz/terminal-fly/internal/domain"
+	"github.com/xywendz/terminal-fly/internal/selfupdate"
 )
 
 // Version 由构建脚本经 -ldflags "-X .../internal/bridge.Version=..." 注入。
@@ -48,6 +49,7 @@ type AppInfo struct {
 	Version    string `json:"version"`
 	DataDir    string `json:"data_dir"`
 	CipherName string `json:"cipher_name"`
+	Repository string `json:"repository"`
 }
 
 // Info 返回应用版本与数据目录。
@@ -56,6 +58,7 @@ func (b *Bridge) Info() AppInfo {
 		Version:    b.version,
 		DataDir:    b.app.DataDir(),
 		CipherName: b.app.CipherName(),
+		Repository: selfupdate.Repository,
 	}
 }
 

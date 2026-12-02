@@ -1,8 +1,10 @@
 package app
 
 import (
+	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/xywendz/terminal-fly/internal/domain"
 	"github.com/xywendz/terminal-fly/internal/sshx"
@@ -14,7 +16,23 @@ type OpenSessionRequest struct {
 	Cols   int    `json:"cols"`
 	Rows   int    `json:"rows"`
 	Title  string `json:"title"`
+	// LogID 由前端生成，用于在会话 ID 产生之前就关联连接日志事件；
+	// 留空时退化为会话 ID。
+	LogID string `json:"log_id"`
 }
+
+// sessionLogEvent 是连接日志事件载荷。
+type sessionLogEvent struct {
+	// LogID 关联前端打开的占位标签页；SessionID 在会话建立后才有值。
+	LogID     string `json:"log_id"`
+	SessionID string `json:"session_id"`
+	Time      string `json:"time"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+}
+
+// logFunc 是连接过程的日志回调；nil 时静默。
+type logFunc func(level, message string)
 
 // terminalDataEvent 是终端输出事件载荷。
 type terminalDataEvent struct {
@@ -24,19 +42,39 @@ type terminalDataEvent struct {
 }
 
 // OpenSession 连接主机并打开一个交互式终端。
+//
+// 连接过程通过 session:log 事件逐步上报（拨号 / 认证 / Shell），
+// 前端用 log_id 关联"连接日志"占位标签页，让用户在等待期间有反馈可看。
 func (a *App) OpenSession(req OpenSessionRequest) (domain.SessionInfo, error) {
+	start := now()
 	host, err := a.GetHost(req.HostID)
 	if err != nil {
 		return domain.SessionInfo{}, err
 	}
 	prefs, _ := a.prefs.Load()
 
-	client, release, err := a.acquireClient(host)
+	id := newID("sess")
+	logID := strings.TrimSpace(req.LogID)
+	if logID == "" {
+		logID = id
+	}
+	log := func(level, message string) {
+		a.emit(EventSessionLog, sessionLogEvent{
+			LogID:     logID,
+			SessionID: id,
+			Time:      now().Format("15:04:05"),
+			Level:     level,
+			Message:   message,
+		})
+	}
+
+	log("info", fmt.Sprintf("开始连接 %s (%s@%s)", host.Name, host.Username, host.AddressString()))
+
+	client, release, err := a.acquireClientWithLog(host, log, start)
 	if err != nil {
 		return domain.SessionInfo{}, err
 	}
 
-	id := newID("sess")
 	cols, rows := req.Cols, req.Rows
 	if cols <= 0 {
 		cols = 100
@@ -69,6 +107,7 @@ func (a *App) OpenSession(req OpenSessionRequest) (domain.SessionInfo, error) {
 	a.sessions[id] = entry
 	a.mu.Unlock()
 
+	log("info", fmt.Sprintf("正在打开交互式 Shell（term=%s, %dx%d）", host.TerminalType, cols, rows))
 	sess, err := client.NewShell(id, sshx.ShellOptions{
 		Term:        host.TerminalType,
 		Cols:        cols,
@@ -98,6 +137,7 @@ func (a *App) OpenSession(req OpenSessionRequest) (domain.SessionInfo, error) {
 		delete(a.sessions, id)
 		a.mu.Unlock()
 		entry.releaseRef()
+		log("error", "建立 Shell 失败: "+domain.MessageOf(err))
 		return domain.SessionInfo{}, err
 	}
 
@@ -113,13 +153,50 @@ func (a *App) OpenSession(req OpenSessionRequest) (domain.SessionInfo, error) {
 
 	if !stillRegistered {
 		_ = sess.Close()
+		log("error", "远程会话在建立后立即结束，请检查服务端是否允许交互式 Shell")
 		return domain.SessionInfo{}, domain.NewError(domain.CodeNetwork,
 			"远程会话在建立后立即结束，请检查服务端是否允许交互式 Shell", nil)
 	}
 
 	a.touchHost(host.ID)
+	log("success", fmt.Sprintf("连接完成，终端已就绪（总耗时 %d ms）", now().Sub(start).Milliseconds()))
 	a.emit(EventTerminalState, info)
 	return info, nil
+}
+
+// acquireClientWithLog 在 acquireClient 之上增加连接过程日志：
+// 命中连接池时说明复用，否则按"建立 SSH 连接 → 认证 → 完成"逐段上报。
+func (a *App) acquireClientWithLog(h domain.Host, log logFunc, start time.Time) (*sshx.Client, func(), error) {
+	a.mu.Lock()
+	if pc, ok := a.clients[h.ID]; ok && pc.client.Alive() {
+		pc.refs++
+		a.mu.Unlock()
+		log("info", "复用该主机已有的 SSH 连接")
+		return pc.client, func() { a.releaseClient(h.ID) }, nil
+	}
+	a.mu.Unlock()
+
+	log("info", fmt.Sprintf("正在建立 SSH 连接（认证方式 %s，超时 20s）…", h.AuthMethod))
+	client, err := a.dialHost(h)
+	if err != nil {
+		log("error", "SSH 连接失败: "+domain.MessageOf(err))
+		return nil, nil, err
+	}
+	log("info", fmt.Sprintf("SSH 连接已建立（耗时 %d ms）", now().Sub(start).Milliseconds()))
+
+	a.mu.Lock()
+	if pc, ok := a.clients[h.ID]; ok && pc.client.Alive() {
+		// 并发场景下别的协程已经建立连接，丢弃自己这条，避免连接泄漏。
+		pc.refs++
+		a.mu.Unlock()
+		_ = client.Close()
+		log("info", "复用并发建立的 SSH 连接")
+		return pc.client, func() { a.releaseClient(h.ID) }, nil
+	}
+	a.clients[h.ID] = &pooledClient{client: client, refs: 1}
+	a.mu.Unlock()
+
+	return client, func() { a.releaseClient(h.ID) }, nil
 }
 
 // onSessionExit 在远端会话结束时清理状态并通知前端。

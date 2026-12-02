@@ -142,6 +142,8 @@ export const api = {
     cols: number;
     rows: number;
     title: string;
+    /** 前端生成的日志关联 ID：会话 ID 产生前就能收到连接日志事件。 */
+    log_id?: string;
   }) => call<SessionInfo>("OpenSession", req),
   closeSession: (id: string) => call<void>("CloseSession", id),
   writeSession: (id: string, dataB64: string) =>
@@ -185,6 +187,7 @@ export function onEvent<T>(name: string, handler: (payload: T) => void): () => v
 export const EVENTS = {
   terminalData: "terminal:data",
   terminalState: "terminal:state",
+  sessionLog: "session:log",
   transferState: "transfer:state",
   transferTask: "transfer:task",
   hostKey: "hostkey:event",

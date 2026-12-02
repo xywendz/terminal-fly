@@ -8,6 +8,7 @@ import type {
   NotifyEvent,
   Preferences,
   SessionInfo,
+  SessionLogEvent,
   TerminalDataEvent,
 } from "./api/types";
 import FavoritesPanel from "./components/FavoritesPanel.vue";
@@ -22,6 +23,8 @@ import ConfirmDialog from "./components/ui/ConfirmDialog.vue";
 import Icon from "./components/ui/Icon.vue";
 import Modal from "./components/ui/Modal.vue";
 import ToastHost from "./components/ui/ToastHost.vue";
+import { appendConnectLog, clearConnectLog } from "./runtime/connectLog";
+import { clearSessionCwd } from "./runtime/sessionCwd";
 import { clearTerminalHandlers, dispatchTerminalData } from "./runtime/terminalBus";
 import { confirmAction } from "./stores/confirm";
 import { useToastStore } from "./stores/toast";
@@ -35,6 +38,12 @@ import {
   storeCollapsed,
   storeWidth,
 } from "./utils/sidebarLayout";
+import {
+  TRANSFER_PANEL_DEFAULT_HEIGHT,
+  clampTransferHeight,
+  readStoredTransferHeight,
+  storeTransferHeight,
+} from "./utils/transferPanelLayout";
 
 const ws = useWorkspaceStore();
 const toast = useToastStore();
@@ -172,6 +181,75 @@ function resetRightWidth() {
   nextTick(() => tabs.value?.fitAll());
 }
 
+// ---------- 终端下方传输分栏 ----------
+/**
+ * 状态栏「传输」按钮把文件传输作为下半框打开，终端留在上半框，
+ * 这样传文件时还能看远端命令输出。整页传输视图与下方分栏互斥。
+ */
+const bottomTransferOpen = ref(false);
+const bottomTransferHeight = ref(readStoredTransferHeight());
+/** 拖拽期间的临时高度，松手才写回；避免 xterm 每一帧都重新 fit。 */
+const dragHeight = ref(bottomTransferHeight.value);
+const bottomResizing = ref(false);
+const bottomTransferStyle = computed(() => ({ height: `${dragHeight.value}px` }));
+
+function toggleBottomTransfer() {
+  if (ws.view === "transfer") {
+    // 从整页传输一键回到"终端 + 下半框传输"。
+    ws.view = "terminal";
+    bottomTransferOpen.value = true;
+  } else {
+    bottomTransferOpen.value = !bottomTransferOpen.value;
+  }
+  nextTick(() => tabs.value?.fitAll());
+}
+
+let bottomDragStartY = 0;
+let bottomDragStartHeight = 0;
+
+function onBottomResizeStart(event: PointerEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  bottomDragStartY = event.clientY;
+  bottomDragStartHeight = bottomTransferHeight.value;
+  bottomResizing.value = true;
+  dragHeight.value = bottomDragStartHeight;
+  document.body.classList.add("is-resizing-bottom");
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  window.addEventListener("pointermove", onBottomResizeMove);
+  window.addEventListener("pointerup", onBottomResizeEnd);
+  window.addEventListener("pointercancel", onBottomResizeEnd);
+}
+
+function onBottomResizeMove(event: PointerEvent) {
+  if (!bottomResizing.value) return;
+  // 向上拖动增大下方分栏高度。
+  dragHeight.value = clampTransferHeight(
+    bottomDragStartHeight + (bottomDragStartY - event.clientY),
+    window.innerHeight,
+  );
+}
+
+function onBottomResizeEnd() {
+  window.removeEventListener("pointermove", onBottomResizeMove);
+  window.removeEventListener("pointerup", onBottomResizeEnd);
+  window.removeEventListener("pointercancel", onBottomResizeEnd);
+  if (!bottomResizing.value) return;
+  bottomResizing.value = false;
+  document.body.classList.remove("is-resizing-bottom");
+  bottomTransferHeight.value = dragHeight.value;
+  storeTransferHeight(bottomTransferHeight.value);
+  nextTick(() => tabs.value?.fitAll());
+}
+
+/** 双击拖柄恢复默认高度。 */
+function resetBottomHeight() {
+  dragHeight.value = clampTransferHeight(TRANSFER_PANEL_DEFAULT_HEIGHT, window.innerHeight);
+  bottomTransferHeight.value = dragHeight.value;
+  storeTransferHeight(bottomTransferHeight.value);
+  nextTick(() => tabs.value?.fitAll());
+}
+
 /**
  * 窗口变窄时把超限的宽度收回来，避免侧边栏挤压主区域。
  * 拖拽期间不干预，否则会和 onResizeMove 抢着改宽度。
@@ -190,6 +268,15 @@ function onWindowResize() {
     rightWidth.value = clampedRight;
     rightDragWidth.value = clampedRight;
     changed = true;
+  }
+  if (!bottomResizing.value) {
+    const clampedBottom = clampTransferHeight(bottomTransferHeight.value, window.innerHeight);
+    if (clampedBottom !== bottomTransferHeight.value) {
+      bottomTransferHeight.value = clampedBottom;
+      dragHeight.value = clampedBottom;
+      storeTransferHeight(clampedBottom);
+      changed = true;
+    }
   }
   if (changed) nextTick(() => tabs.value?.fitAll());
 }
@@ -231,6 +318,16 @@ onMounted(async () => {
       if (!payload?.session_id) return;
       dispatchTerminalData(payload.session_id, base64ToBytes(payload.data));
     }),
+    onEvent<SessionLogEvent>(EVENTS.sessionLog, (event) => {
+      if (!event?.message) return;
+      // 占位标签页在前端创建时就知道 log_id；会话建立后事件里的
+      // session_id 也会被 workspace 换绑，这里只管按 log_id 追加。
+      appendConnectLog(event.log_id || event.session_id, {
+        time: event.time,
+        level: event.level,
+        message: event.message,
+      });
+    }),
     onEvent<SessionInfo>(EVENTS.terminalState, (info) => {
       if (!info?.id) return;
       ws.updateSession(info);
@@ -271,8 +368,12 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointermove", onRightResizeMove);
   window.removeEventListener("pointerup", onRightResizeEnd);
   window.removeEventListener("pointercancel", onRightResizeEnd);
+  window.removeEventListener("pointermove", onBottomResizeMove);
+  window.removeEventListener("pointerup", onBottomResizeEnd);
+  window.removeEventListener("pointercancel", onBottomResizeEnd);
   document.body.classList.remove("is-resizing-sidebar");
   document.body.classList.remove("is-resizing-right");
+  document.body.classList.remove("is-resizing-bottom");
 });
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -360,6 +461,18 @@ async function closeSession(id: string) {
     if (!ok) return;
   }
   await ws.closeSession(id);
+  clearSessionCwd(id);
+  clearConnectLog(id);
+}
+
+/** 连接失败日志页上的"重试"：关掉占位标签，按原主机重新连接。 */
+async function retryConnect(hostId: string) {
+  const host = ws.hosts.find((h) => h.id === hostId);
+  if (!host) {
+    toast.error("找不到原主机配置，请从主机列表重新连接");
+    return;
+  }
+  await ws.openSession(host);
 }
 
 function sendToTerminal(command: string, execute: boolean) {
@@ -446,6 +559,8 @@ watch(paletteResults, () => {
 watch(
   () => ws.view,
   (view) => {
+    // 侧边栏切到整页传输时收起下方分栏，避免同时出现两个传输面板。
+    if (view === "transfer") bottomTransferOpen.value = false;
     if (view === "terminal") {
       requestAnimationFrame(() => tabs.value?.fitActive());
     }
@@ -535,14 +650,37 @@ const statusText = computed(() => {
           @activate="ws.activate"
           @close="closeSession"
           @create="openNewHost"
+          @retry="retryConnect"
         />
         <TransferPanel
           v-if="ws.view === 'transfer'"
           :sessions="ws.sessions"
           :active-session-id="ws.activeSessionId"
           :preferences="preferences"
-          :active="ws.view === 'transfer'"
+          :active="true"
         />
+        <!-- 状态栏「传输」打开的下半框：新建实例时会按当前终端连接选中会话与目录。 -->
+        <template v-if="ws.view === 'terminal' && bottomTransferOpen">
+          <div
+            class="bottom-splitter"
+            :class="{ 'bottom-splitter--active': bottomResizing }"
+            title="拖动调整高度，双击恢复默认"
+            @pointerdown="onBottomResizeStart"
+            @dblclick="resetBottomHeight"
+          >
+            <span class="bottom-splitter__line" />
+          </div>
+          <div class="bottom-transfer" :style="bottomTransferStyle">
+            <TransferPanel
+              :sessions="ws.sessions"
+              :active-session-id="ws.activeSessionId"
+              :preferences="preferences"
+              :active="true"
+              closable
+              @close="bottomTransferOpen = false"
+            />
+          </div>
+        </template>
       </main>
 
       <!-- 收藏 / 历史作为右侧面板与主工作区分栏显示，不再占满主区域。 -->
@@ -587,6 +725,14 @@ const statusText = computed(() => {
         <Icon name="shield" :size="12" />
         {{ ws.settings?.cipher_name ?? "—" }}
       </span>
+      <button
+        class="statusbar__btn"
+        :class="{ 'statusbar__btn--active': bottomTransferOpen || ws.view === 'transfer' }"
+        title="在终端下方打开传输面板"
+        @click="toggleBottomTransfer"
+      >
+        <Icon name="upload" :size="12" /> 传输
+      </button>
       <span class="statusbar__item faint">v{{ ws.info?.version ?? "dev" }}</span>
       <button class="statusbar__btn" title="检查更新" @click="requestUpdateCheck">
         <Icon name="refresh" :size="12" /> 更新
@@ -797,6 +943,53 @@ const statusText = computed(() => {
   cursor: col-resize !important;
 }
 
+/* ---------- 终端下方的传输分栏 ---------- */
+.bottom-splitter {
+  position: relative;
+  z-index: 5;
+  height: 7px;
+  margin-top: -3px;
+  margin-bottom: -4px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.bottom-splitter__line {
+  width: 100%;
+  height: 1px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.bottom-splitter:hover .bottom-splitter__line,
+.bottom-splitter--active .bottom-splitter__line {
+  background: var(--accent);
+  height: 2px;
+}
+
+:global(body.is-resizing-bottom) {
+  cursor: row-resize;
+  user-select: none;
+}
+
+:global(body.is-resizing-bottom) * {
+  cursor: row-resize !important;
+}
+
+.bottom-transfer {
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
 .right-panel {
   flex-shrink: 0;
   min-width: 0;
@@ -884,6 +1077,13 @@ const statusText = computed(() => {
 .statusbar__btn:hover {
   background: var(--panel-2);
   color: var(--text);
+}
+
+.statusbar__btn--active,
+.statusbar__btn--active:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .spacer {

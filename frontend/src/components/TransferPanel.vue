@@ -10,6 +10,7 @@ import type {
   SessionInfo,
   TransferTask,
 } from "../api/types";
+import { ensureSessionCwd, setSessionCwd } from "../runtime/sessionCwd";
 import { confirmAction } from "../stores/confirm";
 import { useToastStore } from "../stores/toast";
 import { formatBytes, formatRelative, formatSpeed } from "../utils/format";
@@ -20,10 +21,14 @@ const props = defineProps<{
   activeSessionId: string;
   preferences: Preferences | null;
   active: boolean;
+  /** 下方分栏里显示关闭按钮；整页传输视图不需要。 */
+  closable?: boolean;
 }>();
 
+const emit = defineEmits<{ close: [] }>();
+
 const toast = useToastStore();
-const targetSessionId = ref("");
+const targetSessionId = ref(props.activeSessionId);
 const currentPath = ref("");
 const entries = ref<RemoteEntry[]>([]);
 const selected = ref<Set<string>>(new Set());
@@ -34,6 +39,8 @@ const scpCommand = ref("");
 const scpRunning = ref(false);
 
 let offTask: (() => void) | null = null;
+/** 目录加载可能并发（切会话/手动输入），只接受最后一次请求的结果。 */
+let browseSeq = 0;
 
 const target = computed(() => {
   const id = targetSessionId.value || props.activeSessionId;
@@ -48,17 +55,20 @@ const activeTasks = computed(() =>
   tasks.value.filter((t) => t.status === "running" || t.status === "pending"),
 );
 
-onMounted(async () => {
-  targetSessionId.value = props.activeSessionId;
+onMounted(() => {
   offTask = onEvent<TransferTask>(EVENTS.transferTask, (task) => {
     const idx = tasks.value.findIndex((t) => t.id === task.id);
     if (idx >= 0) tasks.value[idx] = task;
     else tasks.value.unshift(task);
   });
-  await refreshTasks();
+  void refreshTasks();
+  void openTargetDirectory();
 });
 
-onBeforeUnmount(() => offTask?.());
+onBeforeUnmount(() => {
+  offTask?.();
+  browseSeq += 1; // 丢弃卸载后到达的目录响应
+});
 
 watch(
   () => props.active,
@@ -69,17 +79,35 @@ watch(
 
 watch(
   () => props.activeSessionId,
-  (id) => {
-    if (!targetSessionId.value) targetSessionId.value = id;
+  (id, previous) => {
+    // 跟随终端当前连接，除非用户已经在下拉框里手动选了别的会话。
+    if (!targetSessionId.value || targetSessionId.value === previous) {
+      targetSessionId.value = id;
+    }
   },
 );
 
 watch(targetSessionId, () => {
-  entries.value = [];
-  selected.value = new Set();
-  currentPath.value = "";
-  if (props.active && canBrowse.value) void browse("");
+  void openTargetDirectory();
 });
+
+/**
+ * 选中连接后默认进入该连接的当前目录。
+ * 目录来自终端里的 cd / OSC 7 跟踪；没有记录时回落到远端 home。
+ */
+async function openTargetDirectory() {
+  const session = target.value;
+  if (!session) {
+    entries.value = [];
+    selected.value = new Set();
+    currentPath.value = "";
+    return;
+  }
+  const expected = session.id;
+  const path = await ensureSessionCwd(session);
+  if (target.value?.id !== expected) return; // 期间用户换了连接
+  await browse(path, true);
+}
 
 async function refreshTasks() {
   try {
@@ -97,25 +125,35 @@ async function refreshAll() {
   ]);
 }
 
-async function browse(path: string) {
+async function browse(path: string, fallbackHome = false) {
   if (!canBrowse.value) {
     toast.warning("请先打开一个终端会话");
     return;
   }
+  const seq = ++browseSeq;
+  const session = target.value;
   loading.value = true;
   try {
     const result: RemoteListResult = await api.listRemote({
-      session_id: target.value?.id ?? "",
-      host_id: target.value?.host_id ?? "",
+      session_id: session?.id ?? "",
+      host_id: session?.host_id ?? "",
       path,
     });
+    if (seq !== browseSeq) return;
     currentPath.value = result.path;
     entries.value = result.entries;
     selected.value = new Set();
+    if (session) setSessionCwd(session.id, result.path, false);
   } catch (err) {
+    if (seq !== browseSeq) return;
+    // 跟踪到的目录可能已被删掉：空路径让后端重新解析 home。
+    if (fallbackHome && path) {
+      await browse("");
+      return;
+    }
     toast.error(toAppError(err).message);
   } finally {
-    loading.value = false;
+    if (seq === browseSeq) loading.value = false;
   }
 }
 
@@ -354,6 +392,14 @@ function percent(task: TransferTask): number {
       >
         <Icon name="refresh" :size="13" /> 刷新
       </button>
+      <button
+        v-if="props.closable"
+        class="icon-btn"
+        title="关闭下方传输面板"
+        @click="emit('close')"
+      >
+        <Icon name="x" :size="14" />
+      </button>
     </header>
 
     <div class="xfer__body">
@@ -365,6 +411,7 @@ function percent(task: TransferTask): number {
           <input
             :value="currentPath"
             class="mono"
+            title="当前为连接的远端目录，可直接输入路径后回车"
             placeholder="/home/user"
             spellcheck="false"
             @keyup.enter="browse(($event.target as HTMLInputElement).value)"
@@ -505,6 +552,12 @@ function percent(task: TransferTask): number {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /*
+   * 关键：flex 项默认 min-height:auto，会被内容撑到文件列表的完整高度，
+   * 于是内部 overflow-y:auto 永远不触发、底部内容被外层裁掉。
+   */
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg);
 }
 
@@ -523,6 +576,7 @@ function percent(task: TransferTask): number {
   flex: 1;
   display: flex;
   min-height: 0;
+  overflow: hidden;
 }
 
 .xfer__browser {
@@ -530,6 +584,8 @@ function percent(task: TransferTask): number {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--border);
 }
 
@@ -539,6 +595,7 @@ function percent(task: TransferTask): number {
   gap: 6px;
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .xfer__path input {
@@ -548,8 +605,10 @@ function percent(task: TransferTask): number {
 }
 
 .xfer__entries {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px 8px;
 }
 
@@ -607,6 +666,7 @@ function percent(task: TransferTask): number {
   padding: 9px 12px;
   border-top: 1px solid var(--border);
   background: var(--bg-elevated);
+  flex-shrink: 0;
 }
 
 .xfer__hint {
@@ -620,6 +680,7 @@ function percent(task: TransferTask): number {
   flex-direction: column;
   background: var(--bg-elevated);
   min-height: 0;
+  overflow: hidden;
 }
 
 .xfer__scp {
@@ -628,6 +689,7 @@ function percent(task: TransferTask): number {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  flex-shrink: 0;
 }
 
 .xfer__scp-label {
@@ -656,11 +718,14 @@ function percent(task: TransferTask): number {
   align-items: center;
   gap: 7px;
   padding: 10px 12px 6px;
+  flex-shrink: 0;
 }
 
 .xfer__tasks {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0 12px 14px;
   display: flex;
   flex-direction: column;

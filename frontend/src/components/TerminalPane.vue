@@ -10,6 +10,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 
 import { api } from "../api/client";
 import type { Preferences, SessionInfo } from "../api/types";
+import { trackShellCommand, trackTerminalOutput } from "../runtime/sessionCwd";
 import { onTerminalData } from "../runtime/terminalBus";
 import { AltScreenDetector } from "../utils/altScreen";
 import { textToB64 } from "../utils/base64";
@@ -91,9 +92,11 @@ function buildTerminal() {
     void api.writeSession(props.session.id, textToB64(data)).catch(() => {
       // 会话已关闭时后端会拒绝写入，这里静默即可，避免打断用户。
     });
-    if (props.preferences?.capture_history) {
-      const committed = tracker?.feed(data);
-      if (committed) {
+    const committed = tracker?.feed(data);
+    if (committed) {
+      // 传输面板的"连接当前目录"依赖 cd 记录，与历史采集开关无关。
+      trackShellCommand(props.session.id, committed);
+      if (props.preferences?.capture_history) {
         void api
           .recordCommand({
             session_id: props.session.id,
@@ -140,6 +143,7 @@ function buildTerminal() {
     const screenEvent = altScreen?.feed(bytes) ?? 0;
     if (screenEvent === 1) tracker?.suspend();
     else if (screenEvent === -1) tracker?.resume();
+    trackTerminalOutput(props.session.id, bytes);
     term?.write(bytes);
   });
 
@@ -168,6 +172,7 @@ function scheduleFit() {
 /** 把命令写入终端。execute=true 时补回车直接执行。 */
 function sendCommand(command: string, execute: boolean) {
   const payload = execute ? `${command}\r` : command;
+  if (execute) trackShellCommand(props.session.id, command);
   void api.writeSession(props.session.id, textToB64(payload)).catch(() => undefined);
   term?.focus();
 }

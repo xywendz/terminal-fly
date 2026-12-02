@@ -2,8 +2,10 @@
 import { computed, ref } from "vue";
 
 import type { Preferences, SessionInfo } from "../api/types";
+import ConnectLogPane from "./ConnectLogPane.vue";
 import TerminalPane from "./TerminalPane.vue";
 import Icon from "./ui/Icon.vue";
+import { isConnecting, isFailed } from "../runtime/connectLog";
 
 const props = defineProps<{
   sessions: SessionInfo[];
@@ -15,6 +17,7 @@ const emit = defineEmits<{
   activate: [id: string];
   close: [id: string];
   create: [];
+  retry: [hostId: string];
 }>();
 
 const panes = ref<Record<string, InstanceType<typeof TerminalPane>>>({});
@@ -68,7 +71,8 @@ defineExpose({ sendCommand, fitActive, fitAll });
             class="tab__dot"
             :class="{
               'tab__dot--live': session.status === 'active',
-              'tab__dot--dead': session.status === 'closed',
+              'tab__dot--dead': session.status === 'closed' || session.status === 'error',
+              'tab__dot--connecting': session.status === 'connecting',
             }"
           />
           <span class="tab__title truncate">{{ session.title }}</span>
@@ -91,14 +95,23 @@ defineExpose({ sendCommand, fitActive, fitAll });
     </div>
 
     <div class="term-area__body">
-      <TerminalPane
-        v-for="session in props.sessions"
-        :key="session.id"
-        :ref="(el) => setPane(session.id, el)"
-        :session="session"
-        :active="session.id === props.activeId"
-        :preferences="props.preferences"
-      />
+      <template v-for="session in props.sessions" :key="session.id">
+        <!-- 连接中 / 连接失败：显示连接日志占位面板，成功后切换为终端。 -->
+        <ConnectLogPane
+          v-if="isConnecting(session.id) || isFailed(session.id)"
+          v-show="session.id === props.activeId"
+          :session="session"
+          @retry="(hostId) => emit('retry', hostId)"
+          @close="(id) => emit('close', id)"
+        />
+        <TerminalPane
+          v-else
+          :ref="(el) => setPane(session.id, el)"
+          :session="session"
+          :active="session.id === props.activeId"
+          :preferences="props.preferences"
+        />
+      </template>
       <div v-if="props.sessions.length === 0" class="term-area__empty">
         <div class="term-area__empty-inner">
           <div class="term-area__logo">
@@ -185,6 +198,17 @@ defineExpose({ sendCommand, fitActive, fitAll });
 
 .tab__dot--live {
   background: var(--success);
+}
+
+.tab__dot--connecting {
+  background: var(--accent);
+  animation: tab-dot-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes tab-dot-pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .tab__dot--dead {

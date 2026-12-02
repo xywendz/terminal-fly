@@ -266,6 +266,13 @@ key/<keyID>/passphrase      密钥级 passphrase
 channel 复用）。引用计数归零才真正关闭，既省去重复认证（尤其是有 2FA 的场景），
 也避免服务端因连接数超限拒绝。
 
+**连接日志标签页**：点击连接后前端立即创建一个"连接日志"占位标签页
+（`frontend/src/runtime/connectLog.ts`），后端在拨号 / 认证 / 建 Shell 各阶段通过
+`session:log` 事件逐步上报。事件用前端生成的 `log_id` 关联（会话 ID 要等建链完成
+才产生），成功后占位页替换为真实终端、日志迁到会话 ID 名下；失败则保留日志并
+提供"重试 / 关闭"。注意：SSH 另开 exec 通道拿不到交互式 shell 的上下文，
+日志只覆盖连接过程，不包含会话建立后的终端输出。
+
 ### 6.2 终端数据通路
 
 ```
@@ -357,6 +364,13 @@ scp -r ./dist root@10.0.0.5:/var/www
 **改名语义**：`scp a.txt host:/tmp/b.txt` 中远端路径不是目录时，按目标文件名
 处理而不是把它当成目录名（会先 `stat` 探测一次）。下载方向同理。
 
+**目录默认值**：打开传输面板（整页或下半框）时，选中连接后不再固定落在 home，
+而是进入该连接的**当前远端目录**。交互式 shell 的 cwd 无法通过新开 exec 通道取到
+（`pwd` 只会得到 home），因此前端在终端数据流上做 best-effort 跟踪：
+shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / `cd -` 次之，
+两者都没有时用 `RemoteHome` 作为基线，并补放基线就绪前的 `cd`。传输面板浏览目录
+时也会回写该目录，方便下次打开接着上次的位置。
+
 **传输实现要点**
 
 - 目录传输先扫描统计总字节数，再逐文件复制，进度条才有正确的分母。
@@ -421,6 +435,7 @@ scp -r ./dist root@10.0.0.5:/var/www
 | --- | --- | --- |
 | `terminal:data` | `{session_id, data(base64)}` | 终端输出 |
 | `terminal:state` | `SessionInfo` | 状态变更（含断开原因） |
+| `session:log` | `{log_id, session_id, time, level, message}` | 连接过程日志（拨号/认证/Shell） |
 | `transfer:state` | `{session_id, transferring}` | lrzsz 传输开关 |
 | `transfer:task` | `TransferTask` | 传输进度快照 |
 | `hostkey:event` | `HostKeyEvent` | 首次信任 / 指纹变化 |
@@ -540,7 +555,22 @@ App.vue                         布局、全局事件、快捷键、对话框编
 推导出来。重命名为原子用例：先把组内主机的 `group` 改掉，再更新分组清单；
 删除时可把组内主机迁到其它分组或"未分组"。`未分组` 是展示用的伪分组，不可编辑/删除。
 
-### 8.5 快捷键
+### 8.5 终端下方传输分栏
+
+状态栏的「传输」按钮把传输面板作为**下半框**打开，终端留在上半框，
+传文件时可以同时看远端命令输出。侧边栏的「传输」仍是整页视图，两者互斥。
+
+- 下半框实例新建时按 `activeSessionId` 选中连接，目录沿用 6.5 节的 cwd 跟踪；
+  用户切换终端标签时，只要没有手动改过下拉框就自动跟随。
+- 分栏高度默认 300px、最小 180px，上限受窗口高度约束（给终端至少留 220px），
+  拖拽期间只改临时高度，松手才写回并触发 xterm `fitAll()`，避免逐帧重排。
+- 高度存 localStorage（`tf.transfer.bottomHeight`）而非 `preferences.json`：
+  它取决于窗口尺寸，不应跨设备同步。双击拖柄恢复默认高度。
+- 文件列表与传输记录各自 `overflow-y:auto`；从 `.xfer` 到 `.xfer__browser` /
+  `.xfer__side` 的整条 flex 链都要 `min-height:0`。漏掉任意一层，flex 项默认
+  `min-height:auto` 会被内容撑高，滚动容器永远不触发，底部按钮反而被外层裁掉。
+
+### 8.6 快捷键
 
 | 快捷键 | 动作 |
 | --- | --- |
@@ -597,16 +627,28 @@ pwsh -File build/gui.ps1
 路径解析都一致。旧版写 `..\dist\...` 且从仓库根目录调用，CI 上报
 `File: "..\dist\terminal-fly-gui.exe" -> no files found`。
 
+**macOS 构建**（需要在 macOS 上执行，WebKit 依赖 CGO）：
+
+```bash
+./build/gui.sh
+```
+
+脚本按 arm64 + amd64 各构建一次后用 `lipo` 合成 universal 二进制（单架构失败
+自动降级），组装 `dist/terminal-fly.app`（Info.plist / icns / ad-hoc codesign），
+再用 `hdiutil` 产出 `dist/terminal-fly-setup-darwin-<arch>.dmg`。macOS 侧不做
+自动更新（更新产物只有 Windows zip），`main.go` 里按 `runtime.GOOS` 跳过 updater。
+
 ### 10.2 CI
 
 | 作业 | Runner | 内容 |
 | --- | --- | --- |
 | `test` | ubuntu | `go vet` + `go test -race ./internal/...` |
 | `gui` | windows | 安装 wails3/NSIS → `build/gui.ps1` → 上传产物 |
+| `gui-macos` | macos | 安装 wails3 → `build/gui.sh` → 上传 dmg 产物 |
 | `release` | ubuntu | 打标签时：exe 打 zip + 生成 `checksums.txt` + 发布 Release |
 
 业务内核与 SSH 层是跨平台的，因此单元测试放在 Linux runner 上跑（更快、更便宜）；
-只有 GUI 外壳需要 Windows。
+GUI 外壳需要 Windows，macOS 安装包需要 macOS（WebKit/CGO 无法交叉编译）。
 
 ### 10.3 发布流程
 
@@ -648,7 +690,7 @@ git push origin v1.0.0
 
 ### 当前限制
 
-1. 桌面端仅提供 Windows 构建；Linux/macOS 需要自备 GTK/WebKit 依赖。
+1. 桌面端提供 Windows（exe/NSIS）与 macOS（universal dmg）构建；Linux 需要自备 GTK/WebKit 依赖。
 2. SSH Agent 在 Windows 上不支持（未接入 named pipe），会提示改用密钥。
 3. 命令历史依赖本地行缓冲，使用方向键召回或 Tab 补全的那一行不会被记录。
 4. 传输任务记录只保留最近 200 条且不跨进程持久化。
@@ -697,3 +739,4 @@ git push origin v1.0.0
 | 传输记录上限 | 200 条 | `app/transfer.go` |
 | 更新检查间隔 | 6h | `selfupdate/config.go` |
 | 前端输出缓冲上限 | 256KB | `frontend/src/runtime/terminalBus.ts` |
+| 下方传输分栏默认高度 | 300px / 最小 180px | `frontend/src/utils/transferPanelLayout.ts` |

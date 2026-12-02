@@ -1,9 +1,9 @@
-//go:build windows
+//go:build windows || darwin
 
 // terminal-fly 桌面程序入口（Wails v3 + Vue 3）。
 //
-// Wails v3 在 Windows 上的后端是纯 Go，CGO_ENABLED=0 即可构建，
-// 因此不需要 mingw-w64 或 MSYS2 环境。
+// Windows 后端是纯 Go，CGO_ENABLED=0 即可构建；
+// macOS 需要 CGO（WebKit），由 build/gui.sh 在 macOS runner 上构建并打 dmg。
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -73,10 +74,7 @@ func main() {
 			Handler:    application.BundledAssetFileServer(assetFS()),
 			Middleware: noCacheAssets,
 		},
-		Windows: application.WindowsOptions{
-			// DIAG: 端到端验证用，交付前移除。
-			AdditionalBrowserArgs: []string{"--remote-debugging-port=9223"},
-		},
+		Windows: application.WindowsOptions{},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
@@ -85,19 +83,21 @@ func main() {
 	// 后端事件（终端数据流、传输进度）通过事件总线推给前端。
 	core.SetEmitter(emitter{wailsApp: wailsApp})
 
-	// GitHub Release 自动更新：启动后检查一次，此后每 6 小时轮询。
-	// 发现新版本时由 Wails 内置更新窗口展示下载进度、校验结果与"重启并应用"。
-	if err := selfupdate.Init(wailsApp.Updater, bridge.Version); err != nil {
-		log.Printf("自动更新初始化失败（不影响正常使用）: %v", err)
-	} else {
-		wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) {
-			go func() {
-				if err := selfupdate.CheckNow(wailsApp.Context(), wailsApp.Updater); err != nil {
-					log.Printf("检查更新失败: %v", err)
-				}
-			}()
-		})
-		selfupdate.StartBackgroundChecks(wailsApp.Context(), wailsApp.Updater)
+	// GitHub Release 自动更新：目前更新产物只有 Windows zip，其它平台
+	// 跳过初始化，应用正常启动（matchAsset 不会选中非 Windows 资产）。
+	if runtime.GOOS == "windows" {
+		if err := selfupdate.Init(wailsApp.Updater, bridge.Version); err != nil {
+			log.Printf("自动更新初始化失败（不影响正常使用）: %v", err)
+		} else {
+			wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) {
+				go func() {
+					if err := selfupdate.CheckNow(wailsApp.Context(), wailsApp.Updater); err != nil {
+						log.Printf("检查更新失败: %v", err)
+					}
+				}()
+			})
+			selfupdate.StartBackgroundChecks(wailsApp.Context(), wailsApp.Updater)
+		}
 	}
 
 	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{

@@ -81,11 +81,53 @@ jobs:
             dist/terminal-fly-setup-windows-amd64.exe
           if-no-files-found: error
 
+  # ---------- 桌面 GUI：macOS .app + dmg 安装包 ----------
+  # macOS 后端依赖 WebKit（CGO），无法在 Linux 上交叉编译，必须用 macOS runner。
+  gui-macos:
+    name: GUI + installer (darwin/universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install wails3 CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+
+      - name: Build GUI and DMG
+        run: ./build/gui.sh
+
+      - name: Verify artifacts
+        run: |
+          if [ ! -d dist/terminal-fly.app ]; then
+            echo "GUI app bundle was not built" >&2
+            exit 1
+          fi
+          ls dist/terminal-fly-setup-darwin-*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: terminal-fly-darwin
+          path: |
+            dist/terminal-fly-setup-darwin-*.dmg
+          if-no-files-found: error
+
   # ---------- 标签发布：单一 zip（供自动更新）+ 安装包 + 校验和 ----------
   release:
     name: Release (tag)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, gui]
+    needs: [test, gui, gui-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
