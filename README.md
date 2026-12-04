@@ -1,50 +1,130 @@
-# terminal-fly
+<p align="center">
+  <img src="docs/images/banner.png" alt="terminal-fly — 轻量级 SSH 桌面客户端" width="100%" />
+</p>
 
-一个轻量的 SSH 桌面客户端：主机与密钥管理、命令历史与收藏夹、SCP/SFTP 传输，
-以及终端内直接可用的 `rz` / `sz`。
+<p align="center">
+  <a href="https://github.com/xywendz/terminal-fly/releases/latest"><img src="https://img.shields.io/github/v/release/xywendz/terminal-fly?color=0d9488&label=release" alt="release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488" alt="license" /></a>
+  <a href="https://github.com/xywendz/terminal-fly/stargazers"><img src="https://img.shields.io/github/stars/xywendz/terminal-fly?color=0d9488" alt="stars" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0d9488" alt="platform" />
+  <img src="https://img.shields.io/badge/Go-1.26%20%2B%20Wails%20v3-0d9488" alt="go" />
+</p>
 
-基于 **Go + Wails v3 + Vue 3 + xterm.js**，Windows 下单文件 exe 约 16 MB，
-支持从 GitHub Release 自动更新。
+<p align="center">
+  主机与密钥管理 · 命令历史与收藏夹 · SCP/SFTP 传输 · 终端内直接可用的 <code>rz</code> / <code>sz</code>
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#使用指南">使用指南</a> ·
+  <a href="#数据与安全">数据与安全</a> ·
+  <a href="#常见问题">常见问题</a> ·
+  <a href="#参与贡献">参与贡献</a>
+</p>
+
+---
+
+## 为什么是 terminal-fly
+
+市面上的 SSH 客户端大致两类：一类是体积庞大的商业套件，另一类是基于 Electron 的现代终端——前者授权麻烦，后者启动慢、内存高。terminal-fly 想做的是第三种：**像原生小工具一样轻，但日常要用的东西一个不少。**
+
+- **轻** —— Go 编译进单个 exe，Windows 下约 16 MB，界面走系统 WebView2，不打包 Chromium，不常驻 Node 进程
+- **快** —— 双击主机即连；同一主机的多个标签页共用一条 SSH 连接，不重复认证
+- **顺手** —— 命令历史、命令收藏夹、批量执行、SFTP 面板、`scp` 命令、`rz`/`sz` 都在同一个窗口里，不用切工具
+- **不折腾** —— 免安装解压即用，自带更新器（SHA256 校验后原地替换），不必隔三差五去下载新版
+
+有意没做的：分屏、插件市场、主题商店、SSH 隧道管理。功能堆得越多，越容易变成第二个“重”客户端。
+
+| 维度 | 取舍 |
+| --- | --- |
+| 运行时 | 不带 Electron / Chromium，用系统 WebView2 渲染 |
+| 凭证 | 只落密文，私钥不出本机，`hosts.json` 里永远没有密码 |
+| 传输 | 三条路并存：可视化 SFTP 面板、`scp` 命令、终端内 `rz`/`sz` |
+| 更新 | 应用内检查 + SHA256 校验，失败不覆盖旧版本 |
 
 ---
 
 ## 特性
 
-- **主机管理** —— 分组、标签、搜索、标识色、备注；双击即连；`ProxyCommand` 支持
-- **密码与密钥** —— 密码/私钥/passphrase 走系统级加密（Windows DPAPI / 其它平台
-  AES-256-GCM）；内置密钥生成（ED25519 / RSA / ECDSA）、导入、导出、指纹查看
+**连接与终端**
+
+- **多标签终端** —— 同一主机的多个会话共享一条 SSH 连接，省去重复认证
 - **主机指纹校验** —— 默认 TOFU：首次信任并记录，之后指纹变化直接拒绝连接
-- **命令历史** —— 终端里执行过的命令自动入库，可按命令或主机搜索、一键重放/收藏
-- **命令收藏夹** —— 多级目录分类，点击可"插入不执行"或"直接执行"，记录使用次数
+- **lrzsz** —— 在终端里直接 `rz` / `sz`，远端装了 `lrzsz` 就能用，无需另开工具
+- **ProxyCommand** —— 支持跳板机 / 堡垒机场景，命令直接透传给 SSH 层
+- **连接日志** —— 连接过程分阶段展示，失败时能看到卡在哪一步
+
+**主机与凭证**
+
+- **主机管理** —— 分组、标签、搜索、标识色、备注；双击即连
+- **密码与密钥** —— 密码 / 私钥 / passphrase 走系统级加密（Windows DPAPI，其它平台 AES-256-GCM）
+- **密钥工具** —— 内置生成（ED25519 / RSA / ECDSA）、导入、导出、指纹查看
+
+**效率**
+
+- **命令历史** —— 终端里执行过的命令自动入库，可按命令或主机搜索、一键重放或收藏
+- **命令收藏夹** —— 多级目录分类，点击可“插入不执行”或“直接执行”，并记录使用次数
+- **批量执行** —— 勾选多个会话，把一组命令并行或串行下发，可设间隔、可中途停止
+- **快速连接** —— `Ctrl + K` 唤起面板，输入主机名或地址回车即连
+
+**传输**
+
 - **文件传输** —— 可视化远端目录浏览 + 上传/下载，进度与速度实时可见，可单独取消
 - **scp 命令** —— 支持 `scp -r -P 2222 ./dist user@host:/var/www` 风格命令
-- **lrzsz** —— 在终端里直接 `rz` / `sz`，无需另装工具
-- **多标签终端** —— 同一主机的多个会话共享一条 SSH 连接，省去重复认证
+
+**分发与维护**
+
 - **自动更新** —— 启动检查 + 每 6 小时轮询 + 手动检查，SHA256 校验后自动替换
+- **单文件分发** —— 一个 exe 就是全部，配置放在用户目录，升级不丢数据
+
+<!--
+界面截图就绪后取消注释即可启用，文件名与 docs/images/ 下保持一致。
+
+<p align="center">
+  <img src="docs/images/screenshot-main.png" alt="主界面：主机列表与多标签终端" width="100%" />
+</p>
+<p align="center">
+  <img src="docs/images/screenshot-transfer.png" alt="传输面板：远端目录与任务进度" width="49%" />
+  <img src="docs/images/screenshot-favorites.png" alt="收藏夹面板" width="49%" />
+</p>
+-->
 
 ---
 
 ## 快速开始
 
-### 安装
+### 下载安装
 
-从 [Releases](../../releases) 下载：
+从 [Releases](https://github.com/xywendz/terminal-fly/releases/latest) 下载：
 
-| 文件 | 用途 |
-| --- | --- |
-| `terminal-fly-setup-windows-amd64.exe` | 安装包（推荐，创建快捷方式与卸载项） |
-| `terminal-fly-gui-windows-amd64.zip` | 免安装，解压即用（也是自动更新使用的包） |
+| 平台 | 文件 | 说明 |
+| --- | --- | --- |
+| Windows | `terminal-fly-setup-windows-amd64.exe` | 安装包（推荐，创建快捷方式与卸载项） |
+| Windows | `terminal-fly-gui-windows-amd64.zip` | 免安装，解压即用；也是自动更新使用的包 |
+| macOS | `terminal-fly-setup-darwin-universal.dmg` | Universal 二进制，Apple Silicon 与 Intel 通用 |
+
+- Windows 10 / 11 需要系统自带的 **WebView2 运行时**（Win11 已内置，Win10 多数已随 Edge 安装）
+- macOS 安装包未做公证签名，首次打开若被 Gatekeeper 拦下，右键 → 打开即可
+- Linux 暂未提供预编译包，可参考[从源码构建](#从源码构建)，需自备 GTK / WebKit 依赖
 
 首次启动会自动检查更新。
 
+### 三步连上第一台主机
+
+1. **新建主机** —— 点击侧边栏 `+` 或按 `Ctrl + T`，填地址、端口、用户名
+2. **选认证方式** —— 密码 / 密钥 / 交互式（keyboard-interactive）/ SSH Agent；保存前可以点“测试连接”验证
+3. **双击连接** —— 在主机列表里双击，或 `Ctrl + K` 输入地址回车
+
+想更省事：先在[密钥管理](#密钥管理)里生成一把 ED25519 密钥，把公钥追加到远端 `~/.ssh/authorized_keys`，之后连任何一台机器都只差一次双击。
+
 ### 从源码构建
 
-前置：Go 1.26+、Node.js 20+、Wails v3 CLI、NSIS（可选，仅安装包需要）。
+前置：Go 1.26+、Node.js 20+、Wails v3 CLI；NSIS 可选，仅安装包需要。
 
 ```powershell
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
 
-git clone <repo> terminal-fly
+git clone https://github.com/xywendz/terminal-fly.git
 cd terminal-fly
 cd frontend; npm install; cd ..
 
@@ -54,6 +134,7 @@ pwsh -File build/gui.ps1
 产物在 `dist/`：`terminal-fly-gui.exe`、`terminal-fly-setup-windows-amd64.exe`。
 
 > Wails v3 在 Windows 上后端是纯 Go，`CGO_ENABLED=0` 即可构建，**不需要 MinGW**。
+> macOS 侧依赖 WebKit（CGO），必须在 macOS 上执行 `bash build/gui.sh`，产出 `.app` 与 `.dmg`。
 
 ### 开发模式
 
@@ -67,18 +148,24 @@ wails3 dev
 
 ---
 
-## 使用说明
+## 使用指南
 
-### 添加主机
+<p align="center">
+  <img src="docs/images/connect-flow.png" alt="一次连接发生了什么：选择主机 → 取出凭证 → SSH 握手 → 打开 PTY → 终端就绪" width="100%" />
+</p>
 
-点击侧边栏右上角 `+`（或 `Ctrl + T`）。填写地址、端口、用户名后选择认证方式：
+连接失败时，把这张图对着连接日志看，基本能定位到是哪一步出了问题。
+
+### 添加与编辑主机
+
+点击侧边栏右上角 `+`（或 `Ctrl + T`）。填完地址、端口、用户名后选择认证方式：
 
 - **密码** —— 密码加密保存在本地凭证库，不写入 `hosts.json`
 - **密钥** —— 从密钥管理里选一个；若私钥带 passphrase 可一并保存
 - **交互式** —— keyboard-interactive，常见于 OTP / 双因素场景
 - **SSH Agent** —— 使用本机 agent（Windows 暂不支持，会提示改用密钥）
 
-点"测试连接"可以在保存前验证配置。
+主机支持分组、标签、标识色与备注，侧边栏顶部搜索框可以按名称、地址、标签过滤。点“测试连接”可以在保存前验证配置。
 
 ### 密钥管理
 
@@ -91,39 +178,45 @@ wails3 dev
 
 把公钥追加到远端 `~/.ssh/authorized_keys` 也可以用：
 
-```
+```bash
 ssh-copy-id -i <公钥文件> user@host
 ```
 
 ### 命令历史
 
-终端里敲回车时自动记录（可在设置中关闭）。历史面板支持搜索、插入、执行、
-收藏、删除、清空。
+终端里敲回车时自动记录（可在设置中关闭）。右侧历史面板（`Alt + H`）支持搜索、插入、执行、收藏、删除、清空。
 
-> 说明：历史来自本地输入缓冲。用上方向键召回或 Tab 补全的那一行无法可靠还原，
-> 因此不会记录——宁缺毋滥。
+> 说明：历史来自本地输入缓冲。用上方向键召回或 Tab 补全的那一行无法可靠还原，因此不会记录——宁缺毋滥。
 
-### 收藏夹
+### 命令收藏夹
 
-按目录组织常用命令。同一目录内名称唯一，删除目录时其中的命令会回到"未分类"
-而不会被删除。
+右侧收藏面板（`Alt + F`），按目录组织常用命令。同一目录内名称唯一，删除目录时其中的命令会回到“未分类”而不会被删除。
 
 点击行为可在设置里切换：
 
 - **插入到终端**（默认）—— 适合需要改参数的命令
 - **直接执行** —— 适合 `df -h`、`uptime` 这类固定命令
 
+### 批量执行
+
+`Alt + M` 打开批量面板，勾选多个已连接的会话，粘贴一组命令（一行一条，`#` 开头视为注释）：
+
+- **并行 / 串行** 两种模式，串行时可设命令间隔
+- 实时显示每个会话的进度，支持中途停止
+- 默认把下发的命令记入历史，也可以在面板里关掉
+
+适合一次给几台机器装同一套依赖，或者同步改一批配置。
+
 ### 文件传输
 
-侧边栏底部"传输"进入。左侧浏览远端目录（双击进入、勾选后可批量下载/删除），
-右侧是 `scp` 命令输入框与任务列表。
+侧边栏底部“传输”进入。左侧浏览远端目录（双击进入、勾选后可批量下载/删除），右侧是 `scp` 命令输入框与任务列表。
 
-```
-scp -r ./dist root@192.168.1.10:/var/www      # 上传
-scp root@192.168.1.10:/var/log/app.log ./logs # 下载
+```bash
+scp -r ./dist root@192.168.1.10:/var/www       # 上传
+scp root@192.168.1.10:/var/log/app.log ./logs  # 下载
 ```
 
-`Ctrl + Enter` 执行。命令里的 `user@host` 会自动匹配已保存的主机配置。
+`Ctrl + Enter` 执行。命令里的 `user@host` 会自动匹配已保存的主机配置，端口与凭证都不用重填。
 
 ### lrzsz
 
@@ -142,8 +235,12 @@ rz                      # 上传到远端（弹系统文件选择框）
 | --- | --- |
 | `Ctrl + K` | 快速连接面板 |
 | `Ctrl + T` | 新建主机 |
+| `Ctrl + B` | 折叠 / 展开侧边栏 |
 | `Ctrl + W` | 关闭当前会话 |
 | `Ctrl + ,` | 设置 |
+| `Alt + F` | 收藏夹面板 |
+| `Alt + H` | 命令历史面板 |
+| `Alt + M` | 批量执行面板 |
 | 双击主机 | 连接 |
 | 中键 / 双击标签 | 关闭会话 |
 
@@ -171,8 +268,9 @@ rz                      # 上传到远端（弹系统文件选择框）
 安全要点：
 
 - 密码与私钥**只**存在于 `secrets.json`，且经 DPAPI（Windows）或 AES-256-GCM 加密
-- 主机指纹变化会直接拒绝连接并提示，可在"设置 → 安全"里清除某台主机的指纹
+- 主机指纹变化会直接拒绝连接并提示，可在“设置 → 安全”里清除某台主机的指纹
 - 备份迁移时，`secrets.json` 只能被同一系统用户解密；跨机器迁移请重新填写密码
+- 所有配置走 JSON 原子写，进程被杀不会留下半个文件
 
 > 非 Windows 平台若未设置 `TERMINAL_FLY_MASTER_KEY`，会退化为本机派生密钥，
 > 能防随手翻看但挡不住拿到同机同用户的攻击者。生产环境请显式设置该变量。
@@ -182,28 +280,33 @@ rz                      # 上传到远端（弹系统文件选择框）
 ## 常见问题
 
 **连接失败，提示认证失败？**
-检查用户名、密码/密钥是否正确；密钥认证时确认远端 `~/.ssh/authorized_keys`
-里有对应公钥，且 `~/.ssh` 权限为 `700`、`authorized_keys` 为 `600`。
+检查用户名、密码/密钥是否正确；密钥认证时确认远端 `~/.ssh/authorized_keys` 里有对应公钥，且 `~/.ssh` 权限为 `700`、`authorized_keys` 为 `600`。
 
 **提示主机指纹变化？**
-通常是服务端重装了系统或换了密钥。确认无误后，到"设置 → 安全 → 已信任的主机"
-清除该主机指纹，重新连接即可。
+通常是服务端重装了系统或换了密钥。确认无误后，到“设置 → 安全 → 已信任的主机”清除该主机指纹，重新连接即可。
 
 **`rz` / `sz` 没反应？**
-确认远端安装了 `lrzsz`（`which rz`）。如果远端是 busybox 环境，可能只支持
-`rz` 不支持 `sz`。
+确认远端安装了 `lrzsz`（`which rz`）。如果远端是 busybox 环境，可能只支持 `rz` 不支持 `sz`。
 
 **终端是空白的？**
-极少见，通常与远端 shell 配置有关。试试在主机高级选项里把终端类型改成
-`xterm` 或 `vt100`。
+极少见，通常与远端 shell 配置有关。试试在主机高级选项里把终端类型改成 `xterm` 或 `vt100`。
 
 **能连 Linux，但 Windows Server 连不上？**
-Windows 的 OpenSSH 默认 shell 是 `cmd.exe`，PTY 行为与 Linux 略有差异。
-如果遇到问题，可把终端类型改为 `xterm` 再试。
+Windows 的 OpenSSH 默认 shell 是 `cmd.exe`，PTY 行为与 Linux 略有差异。如果遇到问题，可把终端类型改为 `xterm` 再试。
+
+**同一台机器开多个标签，会不会重复认证？**
+不会。同一主机的会话共享一条 SSH 连接，只是各自开一个 PTY。
+
+**配置能同步到另一台电脑吗？**
+把 `~/.terminal-fly` 拷过去即可，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。
 
 ---
 
-## 开发
+## 项目结构
+
+<p align="center">
+  <img src="docs/images/architecture.png" alt="terminal-fly 分层架构：前端 → 桥接 → 应用服务 → 领域模型 → 基础设施" width="100%" />
+</p>
 
 ```
 cmd/terminal-fly-gui/     Wails 入口（窗口、托盘、更新装配）
@@ -214,7 +317,8 @@ internal/sshx/            SSH 拨号、PTY 会话、SFTP、密钥、scp 解析
 internal/platform/        配置仓储、JSON 原子写、凭证加密
 internal/selfupdate/      GitHub Release 更新配置
 frontend/                 Vue 3 + Pinia + xterm.js
-build/                    构建脚本与 Windows 资源
+build/                    构建脚本与 Windows / macOS 资源
+docs/images/              README 配图（SVG 源文件在 src/）
 ```
 
 常用命令：
@@ -231,19 +335,39 @@ cd frontend && npm run typecheck    # 前端类型检查
 ### 发布
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.9
+git push origin v1.0.9
 ```
 
-GitHub Actions 会自动构建 Windows exe 与安装包，生成 `checksums.txt` 并发布
-Release；已安装的客户端会在下次检查时收到更新。
+GitHub Actions 会自动跑测试、构建 Windows exe 与安装包、构建 macOS dmg，生成 `checksums.txt` 并发布 Release；已安装的客户端会在下次检查时收到更新。
+
+> 打错标签需要撤回时：`git push origin :v1.0.9` 删除远端标签，再本地 `git tag -d v1.0.9`。
+
+---
+
+## 参与贡献
+
+欢迎 Issue 和 PR。提交前请确认：
+
+- `go vet ./internal/...` 与 `go test ./internal/...` 通过
+- 前端改动跑一遍 `npm run typecheck`
+- 新增行为请补测试，尤其是 `internal/app` 与 `internal/sshx` 里的边界情况
+- 提交信息说清楚“改了什么、为什么”
+
+报 Bug 时附上系统版本、客户端版本，以及连接日志里的失败阶段，能省掉不少来回。
+
+如果这个项目对你有用，点个 **Star** 是最实在的支持。
 
 ---
 
 ## 许可证
 
-MIT
+本项目基于 [MIT License](./LICENSE) 开源，Copyright (c) 2026 terminal-fly contributors。
 
-## 开发
--- 删除远程tag
-git push origin :v1.0.3
+简单说：
+
+- 可以自由使用、修改、分发，包括商业用途
+- 分发时需保留版权声明与许可证全文
+- 软件按“现状”提供，不附带任何担保
+
+第三方依赖各自的许可证见 `go.mod` 与 `frontend/package.json`。

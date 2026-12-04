@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" font-family="'Segoe UI','Microsoft YaHei','PingFang SC',system-ui,sans-serif">
+  <defs>
+    <linearGradient id="abg" x1="0" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#0a0f13"/>
+      <stop offset="1" stop-color="#0c1517"/>
+    </linearGradient>
+    <radialGradient id="aglow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#0d9488" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#0d9488" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#3a5c58"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="700" fill="url(#abg)"/>
+  <ellipse cx="120" cy="60" rx="420" ry="240" fill="url(#aglow)"/>
+
+  <text x="56" y="62" font-size="23" font-weight="700" fill="#eef4f7" letter-spacing="0.2">分层架构</text>
+  <text x="56" y="90" font-size="14.5" fill="#7b8b99">Go 单进程内完成 SSH 与存储，前端只做渲染；跨层调用一律走桥接，便于单独测试业务内核。</text>
+
+  <!-- Layer 1 -->
+  <g>
+    <text x="56" y="146" font-size="16.5" font-weight="600" fill="#dbe4ec">前端</text>
+    <text x="56" y="168" font-size="12" fill="#5f707f" font-family="'Cascadia Mono',Consolas,monospace">frontend/</text>
+    <rect x="290" y="120" width="854" height="70" rx="12" fill="#131a21" stroke="#26313b"/>
+    <rect x="290" y="120" width="4" height="70" rx="2" fill="#2dd4bf"/>
+    <text x="316" y="150" font-size="14" fill="#c3d0da">Vue 3 + Pinia + xterm.js</text>
+    <text x="316" y="172" font-size="12.5" fill="#7b8b99">侧边栏 · 终端标签 · 传输面板 · 历史/收藏/批量面板 · 设置</text>
+  </g>
+
+  <path d="M717 194 L717 210" stroke="#3a5c58" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Layer 2 -->
+  <g>
+    <text x="56" y="242" font-size="16.5" font-weight="600" fill="#dbe4ec">桥接层</text>
+    <text x="56" y="264" font-size="12" fill="#5f707f" font-family="'Cascadia Mono',Consolas,monospace">internal/bridge/</text>
+    <rect x="290" y="216" width="854" height="70" rx="12" fill="#131a21" stroke="#26313b"/>
+    <rect x="290" y="216" width="4" height="70" rx="2" fill="#2dd4bf" opacity="0.7"/>
+    <text x="316" y="246" font-size="14" fill="#c3d0da">JSON 门面：方法调用 + 事件推送</text>
+    <text x="316" y="268" font-size="12.5" fill="#7b8b99">前端只认这一层，后端结构可自由重构；事件用于连接日志、传输进度、更新状态</text>
+  </g>
+
+  <path d="M717 290 L717 306" stroke="#3a5c58" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Layer 3 -->
+  <g>
+    <text x="56" y="338" font-size="16.5" font-weight="600" fill="#dbe4ec">应用服务</text>
+    <text x="56" y="360" font-size="12" fill="#5f707f" font-family="'Cascadia Mono',Consolas,monospace">internal/app/</text>
+    <rect x="290" y="312" width="854" height="70" rx="12" fill="#131a21" stroke="#26313b"/>
+    <rect x="290" y="312" width="4" height="70" rx="2" fill="#2dd4bf" opacity="0.55"/>
+    <text x="316" y="342" font-size="14" fill="#c3d0da">用例编排：连接、会话、传输、收藏、历史、设置</text>
+    <text x="316" y="364" font-size="12.5" fill="#7b8b99">纯 Go，无 UI 依赖；业务规则（同名去重、引用校验、历史捕获）都在这层</text>
+  </g>
+
+  <path d="M717 386 L717 402" stroke="#3a5c58" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Layer 4 -->
+  <g>
+    <text x="56" y="434" font-size="16.5" font-weight="600" fill="#dbe4ec">领域模型</text>
+    <text x="56" y="456" font-size="12" fill="#5f707f" font-family="'Cascadia Mono',Consolas,monospace">internal/domain/</text>
+    <rect x="290" y="408" width="854" height="70" rx="12" fill="#131a21" stroke="#26313b"/>
+    <rect x="290" y="408" width="4" height="70" rx="2" fill="#2dd4bf" opacity="0.4"/>
+    <text x="316" y="438" font-size="14" fill="#c3d0da">实体、值对象与错误码</text>
+    <text x="316" y="460" font-size="12.5" fill="#7b8b99">Host · Key · Session · Favorite · HistoryEntry · TransferTask · 稳定的错误码枚举</text>
+  </g>
+
+  <path d="M717 482 L717 498" stroke="#3a5c58" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Layer 5 -->
+  <g>
+    <text x="56" y="530" font-size="16.5" font-weight="600" fill="#dbe4ec">基础设施</text>
+    <text x="56" y="548" font-size="12" fill="#5f707f" font-family="'Cascadia Mono',Consolas,monospace">internal/sshx</text>
+    <text x="56" y="566" font-size="12" fill="#5f707f" font-family="'Cascadia Mono',Consolas,monospace">platform · selfupdate</text>
+    <rect x="290" y="504" width="854" height="94" rx="12" fill="#131a21" stroke="#26313b"/>
+    <rect x="290" y="504" width="4" height="94" rx="2" fill="#2dd4bf" opacity="0.3"/>
+
+    <g font-size="12.5">
+      <rect x="314" y="524" width="248" height="54" rx="8" fill="#0f1620" stroke="#243039"/>
+      <text x="330" y="546" font-size="13" fill="#c3d0da" font-weight="600">sshx</text>
+      <text x="330" y="566" fill="#75858f">SSH 拨号 · PTY · SFTP · 密钥 · scp 解析</text>
+
+      <rect x="576" y="524" width="248" height="54" rx="8" fill="#0f1620" stroke="#243039"/>
+      <text x="592" y="546" font-size="13" fill="#c3d0da" font-weight="600">platform</text>
+      <text x="592" y="566" fill="#75858f">JSON 原子写 · DPAPI / AES-GCM 加密</text>
+
+      <rect x="838" y="524" width="286" height="54" rx="8" fill="#0f1620" stroke="#243039"/>
+      <text x="854" y="546" font-size="13" fill="#c3d0da" font-weight="600">selfupdate</text>
+      <text x="854" y="566" fill="#75858f">GitHub Release 检查 · SHA256 校验 · 替换</text>
+    </g>
+  </g>
+
+  <!-- footer -->
+  <line x1="56" y1="634" x2="1144" y2="634" stroke="#1e2a32"/>
+  <g font-size="12.5" fill="#6f8090">
+    <text x="56" y="662">数据目录 <tspan fill="#a8bcc7" font-family="'Cascadia Mono',Consolas,monospace">~/.terminal-fly</tspan>（可用 <tspan fill="#a8bcc7" font-family="'Cascadia Mono',Consolas,monospace">TERMINAL_FLY_HOME</tspan> 覆盖）</text>
+    <text x="600" y="662">远端依赖：<tspan fill="#a8bcc7" font-family="'Cascadia Mono',Consolas,monospace">sshd</tspan>，rz/sz 需装 <tspan fill="#a8bcc7" font-family="'Cascadia Mono',Consolas,monospace">lrzsz</tspan></text>
+  </g>
+</svg>
