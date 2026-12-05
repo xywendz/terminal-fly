@@ -75,6 +75,8 @@
 **分发与维护**
 
 - **自动更新** —— 启动检查 + 每 6 小时轮询 + 手动检查，SHA256 校验后自动替换
+- **托盘菜单** —— 右键托盘图标即可显示/隐藏窗口、检查更新、查看关于（版本与仓库）、退出
+- **单实例运行** —— 重复启动不会开出第二个进程：弹出提示，并把已在运行的窗口带到前台（藏在托盘里也能找到）
 - **单文件分发** —— 一个 exe 就是全部，配置放在用户目录，升级不丢数据
 
 <!--
@@ -297,6 +299,9 @@ Windows 的 OpenSSH 默认 shell 是 `cmd.exe`，PTY 行为与 Linux 略有差�
 **同一台机器开多个标签，会不会重复认证？**
 不会。同一主机的会话共享一条 SSH 连接，只是各自开一个 PTY。
 
+**双击图标提示“已经在运行”？**
+程序只允许一个实例：第二次启动会被拦下，并把已经在运行的窗口带到前台。没看到窗口就去右下角托盘区找；想彻底退出请用托盘菜单里的“退出”，直接关窗口只是收进托盘。
+
 **配置能同步到另一台电脑吗？**
 把 `~/.terminal-fly` 拷过去即可，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。
 
@@ -314,7 +319,7 @@ internal/domain/          实体与错误码
 internal/app/             应用服务（用例编排）
 internal/bridge/          前端 JSON 门面
 internal/sshx/            SSH 拨号、PTY 会话、SFTP、密钥、scp 解析
-internal/platform/        配置仓储、JSON 原子写、凭证加密
+internal/platform/        配置仓储、JSON 原子写、凭证加密、单实例锁
 internal/selfupdate/      GitHub Release 更新配置
 frontend/                 Vue 3 + Pinia + xterm.js
 build/                    构建脚本与 Windows / macOS 资源

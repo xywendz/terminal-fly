@@ -403,6 +403,34 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
   API 却访问不了下载域名，这一层把"检查得到但下不动"变成可用。校验和与字节
   完全一致，不影响安全性。
 
+### 6.7 单实例与托盘菜单
+
+```
+托盘右键 ──┬─ 显示主窗口 / 隐藏窗口
+           ├─ 检查更新 ──► 与设置页同一个入口（updatesReady 未就绪则弹提示）
+           ├─ 关于 terminal-fly ──► 系统原生对话框：版本 + 说明 + 仓库
+           └─ 退出 terminal-fly
+```
+
+**单实例**（`internal/platform/singleinstance`，仅 Windows 生效）：
+
+```
+启动 ──► updater.HandleHelperMode()   // 更新 helper 子进程在此就地消化
+     ──► CreateMutexW("terminal-fly-single-instance")
+           ├─ 拿到锁 ──► 正常启动，进程退出时内核自动释放
+           └─ ERROR_ALREADY_EXISTS ──► MessageBox 提示
+                                       + FindWindow(标题) 置前已有窗口
+                                       + 本进程直接退出
+```
+
+- 用命名互斥体而不是锁文件：进程被强杀、蓝屏都不会留下需要人工清理的僵尸锁。
+- 名字不带 `Global\` 前缀，落在当前登录会话的命名空间——多用户同时登录各能开一个。
+- 判定必须直接读 `CreateMutexW` 的 `GetLastError`：`x/sys/windows.CreateMutex`
+  在"互斥体已存在"时返回的是有效句柄 + `nil` error，用它判断会静默失效。
+- **顺序很关键**：`updater.HandleHelperMode()` 必须排在单实例检查之前。更新器是
+  把本 exe 以 helper 模式重新拉起来做二进制替换的，那时父进程还活着，先做单实例
+  检查会把 helper 当成"重复启动"踢掉，更新随之失败。
+
 ---
 
 ## 7. 接口设计

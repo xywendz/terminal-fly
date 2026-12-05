@@ -8,6 +8,8 @@ package main
 
 import (
 	"embed"
+	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -15,10 +17,22 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 
 	"github.com/xywendz/terminal-fly/internal/app"
 	"github.com/xywendz/terminal-fly/internal/bridge"
+	"github.com/xywendz/terminal-fly/internal/platform/singleinstance"
 	"github.com/xywendz/terminal-fly/internal/selfupdate"
+)
+
+const (
+	appName = "terminal-fly"
+
+	appDescription = "轻量 SSH 终端：主机/密钥管理、命令历史与收藏、SCP 与 lrzsz 传输"
+
+	// singleInstanceID 是命名互斥体的名字。不加 Global\ 前缀即落在当前登录
+	// 会话里：多用户同时登录各能开一个，同一用户重复双击则被拦住。
+	singleInstanceID = "terminal-fly-single-instance"
 )
 
 // 前端构建产物由 build/gui.ps1 从 frontend/dist 复制到 assets/。
@@ -58,14 +72,38 @@ func noCacheAssets(next http.Handler) http.Handler {
 }
 
 func main() {
+	// 自动更新会以 helper 模式把本 exe 重新拉起（用环境变量标记）来做二进制
+	// 替换。这个子进程必须就地消化掉：它启动时父进程还在运行，若走到下面的
+	// 单实例检查就会被判成"重复启动"而直接退出，更新随之失败。
+	updater.HandleHelperMode()
+
+	guard, err := singleinstance.Acquire(singleInstanceID)
+	switch {
+	case errors.Is(err, singleinstance.ErrAlreadyRunning):
+		// 系统里只允许一个实例：先提示，再把已运行实例的窗口带到前台。
+		// 窗口可能被收进了托盘，所以提示里点明去哪里找。
+		// 提示框标题与主窗口标题刻意不同，避免 FindWindow 认错窗口。
+		singleinstance.ShowAlreadyRunning(singleinstance.Prompt{
+			Title:       appName + " 已在运行",
+			Message:     appName + " 已经在运行，本次启动已取消。\n\n如果没有看到窗口，请检查屏幕右下角的托盘图标。",
+			WindowTitle: appName,
+		})
+		return
+	case err != nil:
+		// 锁本身出错不该拦住用户：记日志后按普通方式继续启动。
+		log.Printf("单实例检查失败，按多实例方式继续: %v", err)
+	default:
+		defer guard.Release()
+	}
+
 	core, err := app.New(app.Options{Version: bridge.Version})
 	if err != nil {
 		log.Fatalf("初始化业务内核失败: %v", err)
 	}
 
 	wailsApp := application.New(application.Options{
-		Name:        "terminal-fly",
-		Description: "轻量 SSH 终端：主机/密钥管理、命令历史与收藏、SCP 与 lrzsz 传输",
+		Name:        appName,
+		Description: appDescription,
 		Icon:        appIcon,
 		Services: []application.Service{
 			bridge.NewService(core, bridge.Version),
@@ -83,26 +121,47 @@ func main() {
 	// 后端事件（终端数据流、传输进度）通过事件总线推给前端。
 	core.SetEmitter(emitter{wailsApp: wailsApp})
 
+	// 手动检查更新：前端设置页（事件）与托盘菜单共用同一条路径。
+	updatesReady := false
+	checkUpdates := func() {
+		if !updatesReady {
+			wailsApp.Dialog.Info().
+				SetTitle("检查更新").
+				SetMessage("当前平台暂不支持应用内自动更新，请到仓库 Release 页面下载新版。").
+				Show()
+			return
+		}
+		go func() {
+			if err := selfupdate.CheckNow(wailsApp.Context(), wailsApp.Updater); err != nil {
+				log.Printf("检查更新失败: %v", err)
+			}
+		}()
+	}
+
+	// 关于：版本、一句话说明、仓库地址。用系统原生对话框，托盘里点开即用。
+	showAbout := func() {
+		wailsApp.Dialog.Info().
+			SetTitle("关于 " + appName).
+			SetMessage(fmt.Sprintf("%s %s\n\n%s\n\n仓库：%s",
+				appName, bridge.Version, appDescription, selfupdate.Repository)).
+			Show()
+	}
+
 	// GitHub Release 自动更新：目前更新产物只有 Windows zip，其它平台
 	// 跳过初始化，应用正常启动（matchAsset 不会选中非 Windows 资产）。
 	if runtime.GOOS == "windows" {
 		if err := selfupdate.Init(wailsApp.Updater, bridge.Version); err != nil {
 			log.Printf("自动更新初始化失败（不影响正常使用）: %v", err)
 		} else {
-			wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) {
-				go func() {
-					if err := selfupdate.CheckNow(wailsApp.Context(), wailsApp.Updater); err != nil {
-						log.Printf("检查更新失败: %v", err)
-					}
-				}()
-			})
+			updatesReady = true
+			wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) { checkUpdates() })
 			selfupdate.StartBackgroundChecks(wailsApp.Context(), wailsApp.Updater)
 		}
 	}
 
 	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
-		Title:     "terminal-fly",
+		Title:     appName,
 		Width:     1280,
 		Height:    800,
 		MinWidth:  960,
@@ -122,7 +181,10 @@ func main() {
 	trayMenu.Add("显示主窗口").OnClick(func(_ *application.Context) { window.Show().Focus() })
 	trayMenu.Add("隐藏窗口").OnClick(func(_ *application.Context) { window.Hide() })
 	trayMenu.AddSeparator()
-	trayMenu.Add("退出 terminal-fly").OnClick(func(_ *application.Context) { wailsApp.Quit() })
+	trayMenu.Add("检查更新").OnClick(func(_ *application.Context) { checkUpdates() })
+	trayMenu.Add("关于 " + appName).OnClick(func(_ *application.Context) { showAbout() })
+	trayMenu.AddSeparator()
+	trayMenu.Add("退出 " + appName).OnClick(func(_ *application.Context) { wailsApp.Quit() })
 	tray.AttachWindow(window).SetMenu(trayMenu)
 
 	wailsApp.OnShutdown(func() { core.Close() })
