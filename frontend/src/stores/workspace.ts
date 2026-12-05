@@ -14,6 +14,12 @@ import {
   failConnect,
 } from "../runtime/connectLog";
 import { useToastStore } from "./toast";
+import {
+  readStoredTabGroups,
+  storeTabGroups,
+  TAB_GROUP_COLORS,
+  type TabGroup,
+} from "../utils/tabGroupLayout";
 
 export type MainView = "terminal" | "favorites" | "history" | "transfer";
 
@@ -27,20 +33,32 @@ interface WorkspaceState {
   activeSessionId: string;
   view: MainView;
   hostFilter: string;
+  /** 标签分组定义；与主机分组（groups）互不相关。 */
+  tabGroups: TabGroup[];
+  /** sessionId -> 标签分组 id；不存在即“未分组”。会话归属不持久化。 */
+  sessionGroup: Record<string, string>;
+  /** 已收起的标签分组 id。 */
+  hiddenGroups: string[];
 }
 
 export const useWorkspaceStore = defineStore("workspace", {
-  state: (): WorkspaceState => ({
-    ready: false,
-    info: null,
-    settings: null,
-    hosts: [],
-    groups: [],
-    sessions: [],
-    activeSessionId: "",
-    view: "terminal",
-    hostFilter: "",
-  }),
+  state: (): WorkspaceState => {
+    const stored = readStoredTabGroups();
+    return {
+      ready: false,
+      info: null,
+      settings: null,
+      hosts: [],
+      groups: [],
+      sessions: [],
+      activeSessionId: "",
+      view: "terminal",
+      hostFilter: "",
+      tabGroups: stored.groups,
+      sessionGroup: {},
+      hiddenGroups: stored.hidden,
+    };
+  },
 
   getters: {
     preferences(state): Preferences | null {
@@ -145,6 +163,136 @@ export const useWorkspaceStore = defineStore("workspace", {
       }
     },
 
+    // ---------- 标签分组 ----------
+    createTabGroup(name: string, color = ""): TabGroup | null {
+      const clean = name.trim();
+      const toast = useToastStore();
+      if (!clean) {
+        toast.warning("分组名称不能为空");
+        return null;
+      }
+      if (clean.length > 24) {
+        toast.warning("分组名称最多 24 个字符");
+        return null;
+      }
+      if (this.tabGroups.some((g) => g.name.toLowerCase() === clean.toLowerCase())) {
+        toast.warning("分组名称已存在");
+        return null;
+      }
+      const group: TabGroup = {
+        id: `tg_${Math.random().toString(36).slice(2, 10)}`,
+        name: clean,
+        color: color || TAB_GROUP_COLORS[this.tabGroups.length % TAB_GROUP_COLORS.length],
+      };
+      this.tabGroups.push(group);
+      storeTabGroups(this.tabGroups, this.hiddenGroups);
+      toast.success(`已创建分组「${clean}」`);
+      return group;
+    },
+
+    renameTabGroup(id: string, name: string, color: string): boolean {
+      const group = this.tabGroups.find((g) => g.id === id);
+      if (!group) return false;
+      const clean = name.trim();
+      const toast = useToastStore();
+      if (!clean) {
+        toast.warning("分组名称不能为空");
+        return false;
+      }
+      if (clean.length > 24) {
+        toast.warning("分组名称最多 24 个字符");
+        return false;
+      }
+      if (
+        this.tabGroups.some(
+          (g) => g.id !== id && g.name.toLowerCase() === clean.toLowerCase(),
+        )
+      ) {
+        toast.warning("分组名称已存在");
+        return false;
+      }
+      group.name = clean;
+      group.color = color || group.color;
+      storeTabGroups(this.tabGroups, this.hiddenGroups);
+      toast.success("分组已更新");
+      return true;
+    },
+
+    deleteTabGroup(id: string): boolean {
+      const idx = this.tabGroups.findIndex((g) => g.id === id);
+      if (idx < 0) return false;
+      let moved = 0;
+      for (const sessionId of Object.keys(this.sessionGroup)) {
+        if (this.sessionGroup[sessionId] === id) {
+          delete this.sessionGroup[sessionId];
+          moved += 1;
+        }
+      }
+      this.tabGroups.splice(idx, 1);
+      this.hiddenGroups = this.hiddenGroups.filter((item) => item !== id);
+      storeTabGroups(this.tabGroups, this.hiddenGroups);
+      useToastStore().success(
+        moved > 0 ? `分组已删除，${moved} 个标签已移回未分组` : "分组已删除",
+      );
+      return true;
+    },
+
+    toggleGroupHidden(id: string): void {
+      const group = this.tabGroups.find((g) => g.id === id);
+      if (!group) return;
+      const hiding = !this.hiddenGroups.includes(id);
+      const toast = useToastStore();
+      if (hiding) {
+        this.hiddenGroups.push(id);
+        if (this.sessionGroup[this.activeSessionId] === id) {
+          const next = this.sessions.find(
+            (s) => !this.hiddenGroups.includes(this.sessionGroup[s.id] ?? ""),
+          );
+          this.activeSessionId = next?.id ?? "";
+          toast.info(
+            `已隐藏「${group.name}」${next ? `，已切换到「${next.title}」` : ""}`,
+          );
+        } else {
+          toast.info(`已隐藏「${group.name}」`);
+        }
+      } else {
+        this.hiddenGroups = this.hiddenGroups.filter((item) => item !== id);
+      }
+      storeTabGroups(this.tabGroups, this.hiddenGroups);
+    },
+
+    /**
+     * 移动标签到分组；groupId 传空串表示移回未分组。
+     * beforeId 指定插入到哪个标签之前，不传则追加到目标分组末尾。
+     */
+    moveSessionToGroup(sessionId: string, groupId: string, beforeId = ""): void {
+      const from = this.sessions.findIndex((s) => s.id === sessionId);
+      if (from < 0) return;
+      if (groupId && !this.tabGroups.some((g) => g.id === groupId)) return;
+
+      const groupOf = (id: string) => this.sessionGroup[id] ?? "";
+      if (groupId) this.sessionGroup[sessionId] = groupId;
+      else delete this.sessionGroup[sessionId];
+
+      const [session] = this.sessions.splice(from, 1);
+      let insertAt = beforeId ? this.sessions.findIndex((s) => s.id === beforeId) : -1;
+      if (insertAt < 0) {
+        let last = -1;
+        this.sessions.forEach((s, i) => {
+          if (groupOf(s.id) === groupId) last = i;
+        });
+        insertAt = last + 1;
+      }
+      this.sessions.splice(insertAt, 0, session);
+
+      // 拖入收起态分组时自动展开，让用户看到结果。
+      if (groupId && this.hiddenGroups.includes(groupId)) {
+        this.hiddenGroups = this.hiddenGroups.filter((item) => item !== groupId);
+        storeTabGroups(this.tabGroups, this.hiddenGroups);
+        useToastStore().info("已移入分组并展开");
+      }
+    },
+
     /**
      * 打开连接：先创建"连接日志"占位标签页，让用户立刻有反馈；
      * SSH 建链完成后再替换为真实终端会话，失败则保留日志并标记错误。
@@ -180,6 +328,12 @@ export const useWorkspaceStore = defineStore("workspace", {
           title: host.name,
           log_id: logId,
         });
+        // 占位标签的分组归属要跟着迁移到真实会话 ID，否则连接完成后会丢分组。
+        const groupId = this.sessionGroup[logId];
+        if (groupId) {
+          this.sessionGroup[info.id] = groupId;
+          delete this.sessionGroup[logId];
+        }
         const idx = this.sessions.findIndex((s) => s.id === logId);
         if (idx >= 0) this.sessions[idx] = info;
         else this.sessions.push(info);
@@ -215,6 +369,7 @@ export const useWorkspaceStore = defineStore("workspace", {
       const idx = this.sessions.findIndex((s) => s.id === id);
       if (idx < 0) return;
       this.sessions.splice(idx, 1);
+      delete this.sessionGroup[id];
       if (this.activeSessionId === id) {
         const next = this.sessions[Math.min(idx, this.sessions.length - 1)];
         this.activeSessionId = next?.id ?? "";

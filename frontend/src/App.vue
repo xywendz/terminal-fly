@@ -471,6 +471,24 @@ async function closeSession(id: string) {
   clearConnectLog(id);
 }
 
+/** 分组“全部关闭”：无条件二次确认，逐个断开会话，分组本身保留。 */
+async function closeMany(ids: string[]) {
+  if (ids.length === 0) return;
+  const ok = await confirmAction({
+    title: "关闭分组",
+    message: `确定关闭该组中的 ${ids.length} 个连接吗？`,
+    detail: "远程会话中正在运行的任务会被终止。分组会保留，但标签栏中暂不显示，直到再次移入标签。",
+    danger: true,
+    confirmText: "关闭全部",
+  });
+  if (!ok) return;
+  for (const id of ids) {
+    await ws.closeSession(id);
+    clearSessionCwd(id);
+    clearConnectLog(id);
+  }
+}
+
 /** 连接失败日志页上的"重试"：关掉占位标签，按原主机重新连接。 */
 async function retryConnect(hostId: string) {
   const host = ws.hosts.find((h) => h.id === hostId);
@@ -664,6 +682,7 @@ const statusText = computed(() => {
           :preferences="preferences"
           @activate="ws.activate"
           @close="closeSession"
+          @close-many="closeMany"
           @create="openNewHost"
           @retry="retryConnect"
         />

@@ -155,6 +155,10 @@ async function forgetHost(address: string) {
           <input v-model="prefs.copy_on_select" type="checkbox" />
           选中文本后自动复制
         </label>
+        <label class="checkbox">
+          <input v-model="prefs.confirm_close" type="checkbox" />
+          关闭标签页前二次确认
+        </label>
         <div class="field">
           <label>点击收藏命令时</label>
           <select v-model="prefs.click_behavior">

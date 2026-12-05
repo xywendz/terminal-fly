@@ -284,7 +284,7 @@ func DefaultPreferences() Preferences {
 		CaptureHistory: true,
 		HostKeyPolicy:  HostKeyTOFU,
 		HistoryLimit:   5000,
-		ConfirmClose:   false,
+		ConfirmClose:   true,
 		ClickBehavior:  "insert",
 		Language:       "zh-CN",
 	}
