@@ -52,8 +52,16 @@ FunctionEnd
 !define MUI_ABORTWARNING
 ; 安装包以管理员身份运行，若直接 Exec 主程序会继承高权限。
 ; 交给已存在的 explorer.exe 启动，确保应用本身以普通用户权限运行。
-!define MUI_FINISHPAGE_RUN "$WINDIR\explorer.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS '"$INSTDIR\${APP_EXE}"'
+; 不用 MUI_FINISHPAGE_RUN_PARAMETERS：MUI 会把带引号的参数拼成多条
+; Exec 参数，NSIS 报 "Exec expects 1 parameters, got 2"。
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION RunTerminalFly
+!define MUI_FINISHPAGE_RUN_TEXT "运行 ${APP_NAME}（普通权限）"
+
+Function RunTerminalFly
+  ; Exec 只接受一个完整命令行参数，这里用单引号包住整条命令。
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"'
+FunctionEnd
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
