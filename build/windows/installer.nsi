@@ -1,14 +1,16 @@
 ; terminal-fly Windows installer (NSIS 3.x, per-machine / admin).
 ;
-; 与 db-fly 的打包方式一致：安装包请求管理员权限，默认安装到 Program Files，
-; 卸载信息写 HKLM。安装目录授予“安装用户”Modify 权限，让 Wails 更新器可以在
-; 后续静默替换 terminal-fly-gui.exe，而不必每次启动都弹 UAC。
-; 用户数据仍在 ~/.terminal-fly，卸载时不删除。
+; Keep this file ASCII-only: CI compiles it with the ACP code page, and
+; non-ASCII string literals (for example on the Finish page) become garbled.
+; UI strings come from the built-in MUI language files via MUI_LANGUAGE.
 ;
-; build/gui.ps1 会先 Push-Location 到本脚本所在目录再调用 makensis，
-; 因此这里的相对路径一律以 build/windows 为基准：
-;   ..\..\dist\terminal-fly-gui.exe   -> 仓库根目录的 dist/
-;   ..\..\logo.png                    -> 仓库根目录的 logo.png
+; Same model as db-fly: request admin rights, install under Program Files,
+; register in HKLM, and grant the installing user Modify permission on the
+; install directory so the Wails updater can replace the exe silently.
+; User data in ~/.terminal-fly is never removed on uninstall.
+;
+; Relative paths are based on build/windows because build/gui.ps1 pushes to
+; this directory before calling makensis.
 
 !define MUI_ICON "${__FILEDIR__}\icon.ico"
 !define MUI_UNICON "${__FILEDIR__}\icon.ico"
@@ -41,25 +43,26 @@ SetCompressor /SOLID lzma
 VIProductVersion "${APP_VERSION_NUM}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
-VIAddVersionKey "FileDescription" "${APP_NAME} SSH 客户端安装程序"
+VIAddVersionKey "FileDescription" "${APP_NAME} SSH Client"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
 Function .onInit
-  ; 避免 64 位 Windows 上 HKLM 写入被重定向到 32 位注册表视图。
+  ; Keep HKLM lookups out of the 32-bit registry redirect on 64-bit Windows.
   SetRegView 64
 FunctionEnd
 
 !define MUI_ABORTWARNING
-; 安装包以管理员身份运行，若直接 Exec 主程序会继承高权限。
-; 交给已存在的 explorer.exe 启动，确保应用本身以普通用户权限运行。
-; 不用 MUI_FINISHPAGE_RUN_PARAMETERS：MUI 会把带引号的参数拼成多条
-; Exec 参数，NSIS 报 "Exec expects 1 parameters, got 2"。
+; The installer runs elevated. Do not launch the app directly from the
+; elevated process; hand it to explorer.exe so it runs with the normal user
+; token. Use MUI_FINISHPAGE_RUN_FUNCTION instead of
+; MUI_FINISHPAGE_RUN_PARAMETERS: MUI would split the quoted path into two
+; Exec arguments and NSIS fails with "Exec expects 1 parameters, got 2".
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunTerminalFly
-!define MUI_FINISHPAGE_RUN_TEXT "运行 ${APP_NAME}（普通权限）"
 
 Function RunTerminalFly
-  ; Exec 只接受一个完整命令行参数，这里用单引号包住整条命令。
+  ; Exec takes one complete command line, so wrap the whole string in single
+  ; quotes and keep the exe path double-quoted for Program Files spaces.
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"'
 FunctionEnd
 
@@ -84,14 +87,15 @@ Section "Install"
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}\卸载.lnk" "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
 
-  ; 允许安装用户原地更新 Program Files 下的 exe；仅授予本应用目录。
+  ; Let the installing user update in place without a UAC prompt on every
+  ; launch. Program Files stays per-machine; only this app folder is granted.
   ReadEnvStr $0 USERDOMAIN
   ReadEnvStr $1 USERNAME
   nsExec::ExecToLog 'icacls "$INSTDIR" /grant "$0\$1:(OI)(CI)M" /T'
 
-  ; 注册安装位置与“应用和功能”条目。
+  ; Register install location and Add/Remove Programs entry.
   SetRegView 64
   WriteRegStr HKLM "${APP_REG_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
@@ -118,7 +122,7 @@ Section "Uninstall"
 
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
-  Delete "$SMPROGRAMS\${APP_NAME}\卸载.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
   DeleteRegKey HKLM "${APP_REG_KEY}"

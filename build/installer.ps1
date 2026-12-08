@@ -8,6 +8,14 @@ if (-not (Test-Path $exe)) {
     throw "dist/terminal-fly-gui.exe not found. Run ./build/gui.ps1 first."
 }
 
+# CI compiles installer.nsi under the ACP code page. Non-ASCII literals become
+# mojibake in the installer UI, so keep the source ASCII-only.
+$nsi = Join-Path $PSScriptRoot "windows\installer.nsi"
+$nsiBytes = [System.IO.File]::ReadAllBytes($nsi)
+if (@($nsiBytes | Where-Object { $_ -gt 127 }).Count -gt 0) {
+    throw "installer.nsi must be ASCII-only to avoid garbled installer UI text."
+}
+
 $makensis = Get-Command makensis -ErrorAction SilentlyContinue
 if (-not $makensis) {
     throw "makensis not found. Install NSIS 3 and add it to PATH (https://nsis.sourceforge.io/)."
