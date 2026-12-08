@@ -106,6 +106,7 @@
 | Windows | `terminal-fly-gui-windows-amd64.zip` | 免安装，解压即用；也是自动更新使用的包 |
 | macOS | `terminal-fly-setup-darwin-universal.dmg` | Universal 二进制，Apple Silicon 与 Intel 通用 |
 
+- Windows 安装包会请求**管理员权限**，默认安装到 `C:\Program Files\terminal-fly`；用户数据仍保存在 `~/.terminal-fly`，卸载时不会删除
 - Windows 10 / 11 需要系统自带的 **WebView2 运行时**（Win11 已内置，Win10 多数已随 Edge 安装）
 - macOS 安装包未做公证签名，首次打开若被 Gatekeeper 拦下，右键 → 打开即可
 - Linux 暂未提供预编译包，可参考[从源码构建](#从源码构建)，需自备 GTK / WebKit 依赖
@@ -168,7 +169,7 @@ wails3 dev
 - **交互式** —— keyboard-interactive，常见于 OTP / 双因素场景
 - **SSH Agent** —— 使用本机 agent（Windows 暂不支持，会提示改用密钥）
 
-主机支持分组、标签、标识色与备注，侧边栏顶部搜索框可以按名称、地址、标签过滤。点“测试连接”可以在保存前验证配置。
+主机支持分组、标签、标识色与备注。分组标题带文件夹图标与数量徽标；把主机拖到分组标题或组内主机上即可移入该分组，拖到列表空白处则移到最外层、不属于任何分组。顶层连接直接显示在根层级，没有“未分组”节点。侧边栏顶部搜索框可以按名称、地址、标签过滤。点“测试连接”可以在保存前验证配置。
 
 ### 密钥管理
 
@@ -311,6 +312,9 @@ Windows 的 OpenSSH 默认 shell 是 `cmd.exe`，PTY 行为与 Linux 略有差�
 
 **双击图标提示“已经在运行”？**
 程序只允许一个实例：第二次启动会被拦下，并把已经在运行的窗口带到前台。没看到窗口就去右下角托盘区找；想彻底退出请用托盘菜单里的“退出”，直接关窗口只是收进托盘。
+
+**为什么安装时会弹 UAC？**
+Windows 安装包采用与 `db-fly` 相同的 per-machine 方式：请求管理员权限，安装到 `Program Files` 并写入 HKLM 卸载信息。安装目录只给当前用户授予修改权限，方便后续静默更新；安装完成启动的应用仍是普通用户权限。
 
 **配置能同步到另一台电脑吗？**
 可以。在「设置 → GitHub 同步」登录后会静默同步到自己的私有 Gist，状态栏显示最后一次同步成功时间；主机、分组、收藏、命令与密钥元数据会合并，密码 / 私钥 / 历史不会上传。没有登录 GitHub 时，仍然可以拷贝 `~/.terminal-fly`，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。Client ID 配置见 [`docs/github-oauth.md`](./docs/github-oauth.md)。

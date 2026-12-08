@@ -11,6 +11,8 @@ const workspace = useWorkspaceStore();
 
 const props = defineProps<{
   groups: { group: string; hosts: Host[] }[];
+  /** 顶层连接：不属于任何分组，直接显示在根层级。 */
+  ungroupedHosts: Host[];
   hosts: Host[];
   sessions: SessionInfo[];
   view: MainView;
@@ -29,6 +31,8 @@ const emit = defineEmits<{
   remove: [host: Host];
   newHost: [];
   newHostInGroup: [group: string];
+  /** 拖拽主机：group 为空表示移到最外层，不属于任何分组。 */
+  moveHost: [host: Host, group: string];
   toggleCollapse: [];
   "update:filter": [value: string];
   "update:view": [view: MainView];
@@ -49,6 +53,80 @@ const activeHostIds = computed(() => new Set(props.sessions.map((s) => s.host_id
 
 function connectedCount(hostId: string) {
   return props.sessions.filter((s) => s.host_id === hostId && s.status === "active").length;
+}
+
+// ---------- 主机列表：分组行 + 顶层连接行 ----------
+interface SidebarRow {
+  key: string;
+  group?: { group: string; hosts: Host[] };
+  host?: Host;
+  /** 主机所在分组；为空表示顶层连接。 */
+  parentGroup?: string;
+}
+
+/** 分组内的主机缩进显示；无分组主机不套“未分组”节点，直接铺在根层级。 */
+const rows = computed<SidebarRow[]>(() => {
+  const out: SidebarRow[] = [];
+  for (const group of props.groups) {
+    out.push({ key: `g:${group.group}`, group });
+    if (collapsed.value.has(group.group)) continue;
+    for (const host of group.hosts) {
+      out.push({ key: `h:${host.id}`, host, parentGroup: group.group });
+    }
+  }
+  for (const host of props.ungroupedHosts) {
+    out.push({ key: `h:${host.id}`, host });
+  }
+  return out;
+});
+
+// ---------- 拖拽分组 ----------
+const draggingHostId = ref("");
+const dropGroup = ref("");
+
+function onHostDragStart(event: DragEvent, host: Host) {
+  draggingHostId.value = host.id;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", host.id);
+  }
+}
+
+function onDragEnd() {
+  draggingHostId.value = "";
+  dropGroup.value = "";
+}
+
+/** 列表空白区是“移到最外层”的落点。 */
+function onRootDragOver() {
+  if (!draggingHostId.value) return;
+  dropGroup.value = "";
+}
+
+function onGroupDragOver(event: DragEvent, group: string) {
+  if (!draggingHostId.value) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  dropGroup.value = group;
+}
+
+function draggedHost(event: DragEvent): Host | undefined {
+  const id = draggingHostId.value || event.dataTransfer?.getData("text/plain") || "";
+  draggingHostId.value = "";
+  dropGroup.value = "";
+  return props.hosts.find((host) => host.id === id);
+}
+
+function onGroupDrop(event: DragEvent, group: string) {
+  const host = draggedHost(event);
+  if (host) emit("moveHost", host, group);
+}
+
+function onRootDrop(event: DragEvent) {
+  const host = draggedHost(event);
+  // 落在节点上时不改变分组；空白区才表示移到最外层。
+  if ((event.target as HTMLElement | null)?.closest?.(".host, .host-group")) return;
+  if (host) emit("moveHost", host, "");
 }
 
 // 收藏 / 历史已迁到顶部工具栏，作为右侧面板切换；这里只保留主视图。
@@ -293,80 +371,116 @@ function menuToggle(group: string) {
       </button>
     </div>
 
-    <div class="sidebar__list">
-      <div v-if="props.groups.length === 0" class="empty">
+    <div
+      class="sidebar__list"
+      :class="{ 'sidebar__list--drop-root': draggingHostId && !dropGroup }"
+      @dragover.prevent="onRootDragOver"
+      @drop.prevent="onRootDrop"
+    >
+      <div v-if="rows.length === 0" class="empty">
         <Icon name="server" :size="22" />
         <p v-if="props.hosts.length === 0">还没有主机<br />点击右上角 + 添加第一台</p>
         <p v-else>没有匹配的主机</p>
       </div>
 
-      <section v-for="group in props.groups" :key="group.group" class="host-group">
-        <div class="host-group__head-row" @contextmenu="openGroupMenu($event, group.group)">
-          <button class="host-group__head" @click="toggleGroup(group.group)">
-            <Icon
-              :name="collapsed.has(group.group) ? 'chevron-right' : 'chevron-down'"
-              :size="12"
-            />
-            <span class="truncate">{{ group.group }}</span>
-            <span class="host-group__count">{{ group.hosts.length }}</span>
-          </button>
-          <div v-if="group.group !== UNGROUPED" class="host-group__tools">
+      <template v-for="row in rows" :key="row.key">
+        <!-- 分组节点：文件夹图标 + 计数徽标作为明显标识；拖主机到此处即移入。 -->
+        <div
+          v-if="row.group"
+          class="host-group"
+          :class="{ 'host-group--drop': dropGroup === row.group.group }"
+          @dragover.stop.prevent="onGroupDragOver($event, row.group.group)"
+          @drop.stop.prevent="onGroupDrop($event, row.group.group)"
+        >
+          <div class="host-group__head-row" @contextmenu="openGroupMenu($event, row.group.group)">
             <button
-              class="icon-btn"
-              title="重命名分组"
-              @click.stop="openGroupDialog('rename', group.group)"
+              class="host-group__head"
+              :title="`分组：${row.group.group} · 拖拽主机到此处移入`"
+              @click="toggleGroup(row.group.group)"
             >
-              <Icon name="edit" :size="12" />
+              <Icon name="folder" :size="12" class="host-group__icon" />
+              <Icon
+                :name="collapsed.has(row.group.group) ? 'chevron-right' : 'chevron-down'"
+                :size="12"
+              />
+              <span class="truncate">{{ row.group.group }}</span>
+              <span class="host-group__count">{{ row.group.hosts.length }}</span>
             </button>
-            <button
-              class="icon-btn icon-btn--danger"
-              title="删除分组"
-              @click.stop="openGroupDialog('delete', group.group)"
-            >
-              <Icon name="trash" :size="12" />
-            </button>
-          </div>
-        </div>
-
-        <div v-show="!collapsed.has(group.group)" class="host-group__items">
-          <div
-            v-for="host in group.hosts"
-            :key="host.id"
-            class="host"
-            :class="{ 'host--selected': selectedId === host.id }"
-            :title="`${host.username}@${host.address}:${host.port}`"
-            @click="selectedId = host.id"
-            @dblclick="emit('connect', host)"
-          >
-            <span class="host__dot" :style="{ background: host.color || 'var(--text-faint)' }" />
-            <div class="host__main">
-              <div class="host__name truncate">{{ host.name }}</div>
-              <div class="host__addr truncate">
-                {{ host.username }}@{{ host.address }}
-                <span v-if="hasRealTime(host.last_used_at)" class="faint">· {{ formatRelative(host.last_used_at) }}</span>
-              </div>
-            </div>
-            <span v-if="connectedCount(host.id) > 0" class="host__badge">
-              {{ connectedCount(host.id) }}
-            </span>
-            <div class="host__actions">
-              <button class="icon-btn" title="连接" @click.stop="emit('connect', host)">
-                <Icon name="play" :size="13" />
+            <div class="host-group__tools">
+              <button
+                class="icon-btn"
+                title="在此分组新建主机"
+                @click.stop="emit('newHostInGroup', row.group.group)"
+              >
+                <Icon name="plus" :size="12" />
               </button>
-              <button class="icon-btn" title="编辑" @click.stop="emit('edit', host)">
-                <Icon name="edit" :size="13" />
+              <button
+                class="icon-btn"
+                title="重命名分组"
+                @click.stop="openGroupDialog('rename', row.group.group)"
+              >
+                <Icon name="edit" :size="12" />
               </button>
               <button
                 class="icon-btn icon-btn--danger"
-                title="删除"
-                @click.stop="emit('remove', host)"
+                title="删除分组"
+                @click.stop="openGroupDialog('delete', row.group.group)"
               >
-                <Icon name="trash" :size="13" />
+                <Icon name="trash" :size="12" />
               </button>
             </div>
           </div>
         </div>
-      </section>
+
+        <!-- 连接节点：组内缩进；无 parentGroup 的顶层连接不带任何分组标识。 -->
+        <div
+          v-else-if="row.host"
+          class="host"
+          :class="{
+            'host--selected': selectedId === row.host.id,
+            'host--in-group': !!row.parentGroup,
+          }"
+          :title="`${row.host.username}@${row.host.address}:${row.host.port} · 拖拽可移入分组，拖到空白处移到最外层`"
+          draggable="true"
+          @click="selectedId = row.host.id"
+          @dblclick="emit('connect', row.host)"
+          @dragstart="onHostDragStart($event, row.host)"
+          @dragend="onDragEnd"
+          @dragover.stop.prevent="
+            row.parentGroup ? onGroupDragOver($event, row.parentGroup) : onRootDragOver()
+          "
+          @drop.stop.prevent="
+            row.parentGroup ? onGroupDrop($event, row.parentGroup) : onRootDrop($event)
+          "
+        >
+          <span class="host__dot" :style="{ background: row.host.color || 'var(--text-faint)' }" />
+          <div class="host__main">
+            <div class="host__name truncate">{{ row.host.name }}</div>
+            <div class="host__addr truncate">
+              {{ row.host.username }}@{{ row.host.address }}
+              <span v-if="hasRealTime(row.host.last_used_at)" class="faint">· {{ formatRelative(row.host.last_used_at) }}</span>
+            </div>
+          </div>
+          <span v-if="connectedCount(row.host.id) > 0" class="host__badge">
+            {{ connectedCount(row.host.id) }}
+          </span>
+          <div class="host__actions">
+            <button class="icon-btn" title="连接" @click.stop="emit('connect', row.host)">
+              <Icon name="play" :size="13" />
+            </button>
+            <button class="icon-btn" title="编辑" @click.stop="emit('edit', row.host)">
+              <Icon name="edit" :size="13" />
+            </button>
+            <button
+              class="icon-btn icon-btn--danger"
+              title="删除"
+              @click.stop="emit('remove', row.host)"
+            >
+              <Icon name="trash" :size="13" />
+            </button>
+          </div>
+        </div>
+      </template>
     </div>
 
     <!-- 底部导航只承载"切换主视图"；收藏/历史在工具栏右侧，设置也在工具栏。 -->
@@ -719,6 +833,23 @@ function menuToggle(group: string) {
   background: var(--panel-2);
 }
 
+/* 分组标题用文件夹图标 + 主题色 + 计数徽标，和普通连接明显区分。 */
+.host-group__icon {
+  color: var(--accent);
+}
+
+.host-group--drop .host-group__head {
+  background: var(--accent-soft);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+/* 拖到列表空白区表示移到最外层。 */
+.sidebar__list--drop-root {
+  outline: 1px dashed var(--accent);
+  outline-offset: -3px;
+}
+
 /* 常驻显示：悬停才出现的话用户根本不知道分组可以重命名/删除。 */
 .host-group__tools {
   display: flex;
@@ -793,8 +924,14 @@ function menuToggle(group: string) {
 
 .host-group__count {
   margin-left: auto;
-  font-weight: 500;
-  opacity: 0.7;
+  min-width: 17px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
 }
 
 .host {
@@ -804,8 +941,18 @@ function menuToggle(group: string) {
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  cursor: grab;
+  user-select: none;
   transition: background 0.1s ease;
+}
+
+.host:active {
+  cursor: grabbing;
+}
+
+/* 组内连接缩进一层，和 db-fly 的「分组 → 连接」层级一致。 */
+.host--in-group {
+  padding-left: 18px;
 }
 
 .host:hover {

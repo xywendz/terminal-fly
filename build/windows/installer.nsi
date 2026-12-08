@@ -1,15 +1,15 @@
-; terminal-fly Windows installer (NSIS 3.x)
+; terminal-fly Windows installer (NSIS 3.x, per-machine / admin).
+;
+; 与 db-fly 的打包方式一致：安装包请求管理员权限，默认安装到 Program Files，
+; 卸载信息写 HKLM。安装目录授予“安装用户”Modify 权限，让 Wails 更新器可以在
+; 后续静默替换 terminal-fly-gui.exe，而不必每次启动都弹 UAC。
+; 用户数据仍在 ~/.terminal-fly，卸载时不删除。
 ;
 ; build/gui.ps1 会先 Push-Location 到本脚本所在目录再调用 makensis，
 ; 因此这里的相对路径一律以 build/windows 为基准：
 ;   ..\..\dist\terminal-fly-gui.exe   -> 仓库根目录的 dist/
 ;   ..\..\logo.png                    -> 仓库根目录的 logo.png
-; 旧版本写的是 ..\dist\...，从 CI 的仓库根目录调用时指向了上一级目录，
-; 导致 "File: no files found"。
 
-; 安装包/卸载程序图标：由 build/gui.ps1 从仓库根目录 logo.png 生成。
-; 用 ${__FILEDIR__} 固定为脚本所在目录，避免 makensis 工作目录不同导致
-; 找不到 icon.ico 而回退到 NSIS 默认图标。MUI_ICON 必须在页面宏之前定义。
 !define MUI_ICON "${__FILEDIR__}\icon.ico"
 !define MUI_UNICON "${__FILEDIR__}\icon.ico"
 
@@ -20,12 +20,14 @@
 !define APP_EXE "terminal-fly-gui.exe"
 !define APP_PUBLISHER "terminal-fly"
 !define APP_ID "terminal-fly"
+!define APP_REG_KEY "Software\${APP_ID}"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
 
 Name "${APP_NAME}"
 OutFile "..\..\dist\terminal-fly-setup-windows-amd64.exe"
-InstallDir "$LOCALAPPDATA\${APP_NAME}"
-InstallDirRegKey HKCU "Software\${APP_ID}" "InstallDir"
-RequestExecutionLevel user
+InstallDir "$PROGRAMFILES64\${APP_NAME}"
+InstallDirRegKey HKLM "${APP_REG_KEY}" "InstallDir"
+RequestExecutionLevel admin
 Unicode true
 SetCompressor /SOLID lzma
 
@@ -35,8 +37,16 @@ VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} SSH 客户端安装程序"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
+Function .onInit
+  ; 避免 64 位 Windows 上 HKLM 写入被重定向到 32 位注册表视图。
+  SetRegView 64
+FunctionEnd
+
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
+; 安装包以管理员身份运行，若直接 Exec 主程序会继承高权限。
+; 交给已存在的 explorer.exe 启动，确保应用本身以普通用户权限运行。
+!define MUI_FINISHPAGE_RUN "$WINDIR\explorer.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS '"$INSTDIR\${APP_EXE}"'
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -54,7 +64,6 @@ Section "Install"
   File "..\..\dist\${APP_EXE}"
   File "..\..\logo.png"
 
-  WriteRegStr HKCU "Software\${APP_ID}" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
@@ -62,31 +71,41 @@ Section "Install"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\卸载.lnk" "$INSTDIR\uninstall.exe"
 
-  ; 注册卸载信息，供"应用和功能"显示
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayName" "${APP_NAME}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayVersion" "0.1.0"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "Publisher" "${APP_PUBLISHER}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "UninstallString" "$INSTDIR\uninstall.exe"
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "NoRepair" 1
+  ; 允许安装用户原地更新 Program Files 下的 exe；仅授予本应用目录。
+  ReadEnvStr $0 USERDOMAIN
+  ReadEnvStr $1 USERNAME
+  nsExec::ExecToLog 'icacls "$INSTDIR" /grant "$0\$1:(OI)(CI)M" /T'
+
+  ; 注册安装位置与“应用和功能”条目。
+  SetRegView 64
+  WriteRegStr HKLM "${APP_REG_KEY}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "${APP_PUBLISHER}"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
+  WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
+  WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
 
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "EstimatedSize" "$0"
+  WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
 Section "Uninstall"
+  SetRegView 64
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\logo.png"
   Delete "$INSTDIR\uninstall.exe"
-  RMDir "$INSTDIR"
+  RMDir /r "$INSTDIR"
 
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\卸载.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
-  DeleteRegKey HKCU "Software\${APP_ID}"
+  DeleteRegKey HKLM "${APP_REG_KEY}"
+  DeleteRegKey HKLM "${UNINST_KEY}"
 SectionEnd

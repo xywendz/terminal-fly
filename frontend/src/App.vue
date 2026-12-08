@@ -675,6 +675,7 @@ const statusText = computed(() => {
     <div class="app__body">
       <Sidebar
         :groups="ws.groupedHosts"
+        :ungrouped-hosts="ws.ungroupedHosts"
         :hosts="ws.hosts"
         :sessions="ws.sessions"
         :view="ws.view"
@@ -687,6 +688,7 @@ const statusText = computed(() => {
         @remove="removeHost"
         @new-host="openNewHost"
         @new-host-in-group="openNewHostInGroup"
+        @move-host="(host, group) => ws.moveHostToGroup(host, group)"
         @toggle-collapse="toggleSidebar"
         @update:filter="ws.hostFilter = $event"
         @update:view="ws.view = $event"

@@ -4,6 +4,7 @@ import { api, toAppError } from "../api/client";
 import type {
   AppInfo,
   Host,
+  HostDraft,
   Preferences,
   SessionInfo,
   Settings,
@@ -86,20 +87,29 @@ export const useWorkspaceStore = defineStore("workspace", {
           }`.toLowerCase();
           if (!haystack.includes(keyword)) continue;
         }
-        const key = host.group?.trim() || "未分组";
-        names.add(key);
-        const list = map.get(key) ?? [];
+        // 无分组的连接不在这里生成伪分组，而是由 ungroupedHosts 直接铺在根层级。
+        const group = host.group?.trim() ?? "";
+        if (!group) continue;
+        names.add(group);
+        const list = map.get(group) ?? [];
         list.push(host);
-        map.set(key, list);
+        map.set(group, list);
       }
 
       return Array.from(names)
         .map((group) => ({ group, hosts: map.get(group) ?? [] }))
-        .sort((a, b) => {
-          if (a.group === "未分组") return 1;
-          if (b.group === "未分组") return -1;
-          return a.group.localeCompare(b.group, "zh-CN");
-        });
+        .sort((a, b) => a.group.localeCompare(b.group, "zh-CN"));
+    },
+
+    /** 顶层连接：不属于任何分组，直接显示在侧边栏根层级。 */
+    ungroupedHosts(state): Host[] {
+      const keyword = state.hostFilter.trim().toLowerCase();
+      return state.hosts.filter((host) => {
+        if (host.group?.trim()) return false;
+        if (!keyword) return true;
+        const haystack = `${host.name} ${host.address} ${host.username} ${host.tags?.join(" ") ?? ""}`.toLowerCase();
+        return haystack.includes(keyword);
+      });
     },
   },
 
@@ -156,6 +166,42 @@ export const useWorkspaceStore = defineStore("workspace", {
         await api.deleteGroup(name, moveTo);
         await this.refreshHosts();
         useToastStore().success("分组已删除");
+        return true;
+      } catch (err) {
+        useToastStore().error(toAppError(err).message);
+        return false;
+      }
+    },
+
+    /**
+     * 把主机移入/移出分组。group 为空表示移到顶层，不作为任何分组。
+     * 只改分组字段，密码/passphrase 传 null 交给后端原样保留。
+     */
+    async moveHostToGroup(host: Host, group: string): Promise<boolean> {
+      const next = group.trim();
+      if ((host.group ?? "") === next) return true;
+      const draft: HostDraft = {
+        id: host.id,
+        name: host.name,
+        group: next,
+        address: host.address,
+        port: host.port,
+        username: host.username,
+        auth_method: host.auth_method,
+        key_id: host.key_id,
+        terminal_type: host.terminal_type,
+        charset: host.charset,
+        proxy_command: host.proxy_command,
+        tags: host.tags,
+        color: host.color,
+        notes: host.notes,
+      };
+      try {
+        await api.saveHost({ host: draft, password: null, passphrase: null });
+        await this.refreshHosts();
+        useToastStore().success(
+          next ? `已将「${host.name}」移入分组「${next}」` : `已将「${host.name}」移到最外层`,
+        );
         return true;
       } catch (err) {
         useToastStore().error(toAppError(err).message);
