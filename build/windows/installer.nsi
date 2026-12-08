@@ -16,6 +16,13 @@
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
+!ifndef APP_VERSION
+  !define APP_VERSION "dev"
+!endif
+!ifndef APP_VERSION_NUM
+  !define APP_VERSION_NUM "0.0.0.0"
+!endif
+
 !define APP_NAME "terminal-fly"
 !define APP_EXE "terminal-fly-gui.exe"
 !define APP_PUBLISHER "terminal-fly"
@@ -31,7 +38,7 @@ RequestExecutionLevel admin
 Unicode true
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.1.0.0"
+VIProductVersion "${APP_VERSION_NUM}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} SSH 客户端安装程序"
@@ -80,7 +87,7 @@ Section "Install"
   SetRegView 64
   WriteRegStr HKLM "${APP_REG_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "${APP_PUBLISHER}"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
   WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"

@@ -123,7 +123,7 @@
 
 ### 从源码构建
 
-前置：Go 1.26+、Node.js 20+、Wails v3 CLI；NSIS 可选，仅安装包需要。
+前置：Go 1.26+、Node.js 20+、Wails v3 CLI；Windows 安装包可选地需要 **NSIS 3**（`makensis` 在 PATH）。缺少 `makensis` 时只生成便携 exe，不会构建安装包；也可用 `TERMINAL_FLY_SKIP_INSTALLER=1` 显式跳过。
 
 ```powershell
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
@@ -135,7 +135,7 @@ cd frontend; npm install; cd ..
 pwsh -File build/gui.ps1
 ```
 
-产物在 `dist/`：`terminal-fly-gui.exe`、`terminal-fly-setup-windows-amd64.exe`。
+产物在 `dist/`：`terminal-fly-gui.exe`；安装 NSIS 后还会生成 `terminal-fly-setup-windows-amd64.exe`。安装包构建后会校验 EXE 内嵌的管理员权限 manifest；双击安装包应弹出 UAC 提示。
 
 > Wails v3 在 Windows 上后端是纯 Go，`CGO_ENABLED=0` 即可构建，**不需要 MinGW**。
 > macOS 侧依赖 WebKit（CGO），必须在 macOS 上执行 `bash build/gui.sh`，产出 `.app` 与 `.dmg`。

@@ -77,24 +77,18 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $size = [math]::Round((Get-Item dist/terminal-fly-gui.exe).Length / 1MB, 1)
 Write-Host "==> Built dist/terminal-fly-gui.exe ($size MB)"
 
-# ---- 6. Optional NSIS installer ----
+# ---- 6. NSIS installer (admin manifest) ----
+# NSIS is optional: if makensis is not on PATH, only the portable exe is built.
+# Set TERMINAL_FLY_SKIP_INSTALLER=1 to skip the installer explicitly.
 if ($env:TERMINAL_FLY_SKIP_INSTALLER -ne "1") {
-    $makensis = Get-Command makensis -ErrorAction SilentlyContinue
-    if ($makensis) {
-        Write-Host "==> Building NSIS installer"
-        # installer.nsi 的相对路径以脚本所在目录为基准（..\..\dist\...），
-        # 先切过去再调用，避免 CI 从仓库根目录执行时找不到 exe。
-        Push-Location "build/windows"
-        try {
-            makensis "installer.nsi"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        } finally {
-            Pop-Location
-        }
-        Write-Host "==> Built dist/terminal-fly-setup-windows-amd64.exe"
+    if (Get-Command makensis -ErrorAction SilentlyContinue) {
+        Write-Host "==> Building NSIS installer (admin manifest)"
+        & (Join-Path $PSScriptRoot "installer.ps1")
     } else {
-        Write-Host "==> makensis not found, skipping installer (set TERMINAL_FLY_SKIP_INSTALLER=1 to silence)"
+        Write-Host "==> makensis not found; skipping NSIS installer (portable exe only)"
     }
+} else {
+    Write-Host "==> Skipping NSIS installer (TERMINAL_FLY_SKIP_INSTALLER=1)"
 }
 
 Write-Host "==> Done"
