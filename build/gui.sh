@@ -130,3 +130,11 @@ echo "==> Creating $DMG"
 hdiutil create -volname "terminal-fly" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 
 echo "==> Built $DMG ($(du -h "$DMG" | cut -f1))"
+
+# ---- 8. Updater payload ----
+# 更新器解压 zip 后拿到顶层 .app 目录，再原地替换正在运行的 bundle；
+# dmg 是首次安装用的，不能被更新器当作替换载荷。
+ZIP="dist/terminal-fly-gui-darwin-${arch_tag}.zip"
+rm -f "$ZIP"
+ditto -c -k --keepParent "$APP" "$ZIP"
+echo "==> Built $ZIP ($(du -h "$ZIP" | cut -f1))"

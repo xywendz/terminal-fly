@@ -141,6 +141,10 @@ func main() {
 		}()
 	}
 
+	// 前端与托盘共用同一入口。事件监听必须在所有平台注册：否则不支持
+	// 更新的平台点击按钮会静默无反应，而托盘菜单还能弹提示。
+	wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) { checkUpdates() })
+
 	// 关于：版本、一句话说明、仓库地址。用系统原生对话框，托盘里点开即用。
 	showAbout := func() {
 		wailsApp.Dialog.Info().
@@ -150,25 +154,25 @@ func main() {
 			Show()
 	}
 
-	// GitHub Release 自动更新：目前更新产物只有 Windows zip，其它平台
-	// 跳过初始化，应用正常启动（matchAsset 不会选中非 Windows 资产）。
-	if runtime.GOOS == "windows" {
+	// GitHub Release 自动更新：Windows 发布 exe zip，macOS 发布包含 .app 的
+	// zip，两者都能被 Wails 更新器原地替换。其它平台保持正常启动，点击
+	// 更新时由 checkUpdates 给出明确提示。
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		if err := selfupdate.Init(wailsApp.Updater, bridge.Version); err != nil {
 			log.Printf("自动更新初始化失败（不影响正常使用）: %v", err)
 		} else {
 			updatesReady = true
-			wailsApp.Event.On(selfupdate.CheckEvent, func(_ *application.CustomEvent) { checkUpdates() })
 			selfupdate.StartBackgroundChecks(wailsApp.Context(), wailsApp.Updater)
 		}
 	}
 
 	window := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:      "main",
-		Title:     appName,
-		Width:     1280,
-		Height:    800,
-		MinWidth:  960,
-		MinHeight: 600,
+		Name:             "main",
+		Title:            appName,
+		Width:            1280,
+		Height:           800,
+		MinWidth:         960,
+		MinHeight:        600,
 		BackgroundColour: application.NewRGB(20, 22, 26),
 	})
 

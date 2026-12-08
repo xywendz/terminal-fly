@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -40,8 +41,10 @@ const (
 	initialDelay  = 10 * time.Second
 	httpTimeout   = 30 * time.Minute
 
-	expectedOS   = "windows"
-	expectedArch = "amd64"
+	platformWindows = "windows"
+	platformDarwin  = "darwin"
+	archAmd64       = "amd64"
+	archUniversal   = "universal"
 )
 
 // gitDescribe 匹配 `git describe --tags` 的 v1.2.3-4-gdeadbee 形式。
@@ -155,26 +158,41 @@ func normalizeVersion(version string) string {
 	return v
 }
 
-// matchAsset 选择发布工作流产出的 Windows 单文件归档。
+// matchAsset 选择发布工作流产出的可原地替换归档。
 //
-// 发布产物同时包含 .zip（供更新器替换）与 .exe 安装包（供首次安装），
-// 这里只认 zip，避免更新器把安装包当成"要替换的可执行文件"。
+// Windows 只认 amd64 exe zip；macOS 优先同架构 zip，其次 universal zip。
+// dmg / exe 安装包是首次安装用的，不能被更新器当成替换载荷。
 func matchAsset(req updater.CheckRequest, assets []github.ReleaseAsset) int {
-	if !strings.EqualFold(req.Platform, expectedOS) {
-		return -1
-	}
+	platform := strings.ToLower(req.Platform)
 	arch := strings.ToLower(req.Arch)
-	if arch == "" {
-		arch = expectedArch
-	}
-	if arch != expectedArch {
+	var candidates []string
+
+	switch platform {
+	case platformWindows:
+		if arch == "" {
+			arch = archAmd64
+		}
+		if arch != archAmd64 {
+			return -1
+		}
+		candidates = []string{
+			fmt.Sprintf("%s-%s-%s.zip", assetNameBase, platform, arch),
+			fmt.Sprintf("%s-%s.zip", assetNameBase, platform),
+			assetNameBase + ".zip",
+		}
+	case platformDarwin:
+		if arch == "" {
+			arch = runtime.GOARCH
+		}
+		candidates = []string{
+			fmt.Sprintf("%s-%s-%s.zip", assetNameBase, platform, arch),
+			fmt.Sprintf("%s-%s-%s.zip", assetNameBase, platform, archUniversal),
+			fmt.Sprintf("%s-%s.zip", assetNameBase, platform),
+		}
+	default:
 		return -1
 	}
-	candidates := []string{
-		fmt.Sprintf("%s-%s-%s.zip", assetNameBase, req.Platform, arch),
-		fmt.Sprintf("%s-%s.zip", assetNameBase, req.Platform),
-		assetNameBase + ".zip",
-	}
+
 	for _, name := range candidates {
 		for i, asset := range assets {
 			if strings.EqualFold(asset.Name, name) {

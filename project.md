@@ -398,9 +398,12 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
 - 版本号由 `git describe --tags` 经 `-ldflags` 注入。
   `v1.2.3-4-gdeadbee` 会被规整为 `1.2.3+4.gdeadbee`（build metadata），
   否则 SemVer 会认为它比 `v1.2.3` 更旧。
-- 发布产物：`terminal-fly-gui-windows-amd64.zip`（供更新器原地替换）+
-  `terminal-fly-setup-windows-amd64.exe`（首次安装）+ `checksums.txt`。
-  资产匹配器只认 zip，避免把安装包当成待替换的可执行文件。
+- 发布产物：
+  - `terminal-fly-gui-windows-amd64.zip`：Windows 更新载荷，内含根目录 exe。
+  - `terminal-fly-gui-darwin-universal.zip`（或单架构 `arm64`/`amd64`）：macOS 更新载荷，内含顶层 `terminal-fly.app`。
+  - 各平台安装包（exe / dmg）与 `checksums.txt`。
+  资产匹配器只认 zip，避免把安装包当成待替换的可执行文件；macOS 优先同架构
+  zip，找不到时回退到 universal zip。
 - **网络优化**：`githubAssetTransport` 拦截 `github.com/.../releases/download/...`
   请求，改用 `api.github.com/repos/.../releases/assets/{id}` 下载。部分网络能访问
   API 却访问不了下载域名，这一层把"检查得到但下不动"变成可用。校验和与字节
@@ -666,8 +669,9 @@ pwsh -File build/gui.ps1
 
 脚本按 arm64 + amd64 各构建一次后用 `lipo` 合成 universal 二进制（单架构失败
 自动降级），组装 `dist/terminal-fly.app`（Info.plist / icns / ad-hoc codesign），
-再用 `hdiutil` 产出 `dist/terminal-fly-setup-darwin-<arch>.dmg`。macOS 侧不做
-自动更新（更新产物只有 Windows zip），`main.go` 里按 `runtime.GOOS` 跳过 updater。
+再用 `hdiutil` 产出 `dist/terminal-fly-setup-darwin-<arch>.dmg`，并用 `ditto`
+把 `.app` 打成 `dist/terminal-fly-gui-darwin-<arch>.zip` 作为更新载荷。
+`main.go` 在 Windows 与 macOS 上都初始化 updater；其它平台点击更新会给出明确提示。
 
 ### 10.2 CI
 

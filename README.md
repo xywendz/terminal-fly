@@ -75,7 +75,7 @@
 
 **分发与维护**
 
-- **自动更新** —— 启动检查 + 每 6 小时轮询 + 手动检查，SHA256 校验后自动替换
+- **自动更新** —— Windows / macOS 均支持：启动检查 + 每 6 小时轮询 + 手动检查，SHA256 校验后自动替换
 - **托盘菜单** —— 右键托盘图标即可显示/隐藏窗口、检查更新、查看关于（版本与仓库）、退出
 - **单实例运行** —— 重复启动不会开出第二个进程：弹出提示，并把已在运行的窗口带到前台（藏在托盘里也能找到）
 - **单文件分发** —— 一个 exe 就是全部，配置放在用户目录，升级不丢数据
@@ -104,7 +104,8 @@
 | --- | --- | --- |
 | Windows | `terminal-fly-setup-windows-amd64.exe` | 安装包（推荐，创建快捷方式与卸载项） |
 | Windows | `terminal-fly-gui-windows-amd64.zip` | 免安装，解压即用；也是自动更新使用的包 |
-| macOS | `terminal-fly-setup-darwin-universal.dmg` | Universal 二进制，Apple Silicon 与 Intel 通用 |
+| macOS | `terminal-fly-setup-darwin-universal.dmg` | Universal 二进制，Apple Silicon 与 Intel 通用（首次安装） |
+| macOS | `terminal-fly-gui-darwin-universal.zip` | 免安装，解压即用；也是自动更新使用的包 |
 
 - Windows 安装包会请求**管理员权限**，默认安装到 `C:\Program Files\terminal-fly`；用户数据仍保存在 `~/.terminal-fly`，卸载时不会删除
 - Windows 10 / 11 需要系统自带的 **WebView2 运行时**（Win11 已内置，Win10 多数已随 Edge 安装）
