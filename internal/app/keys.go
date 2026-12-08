@@ -182,7 +182,7 @@ func (a *App) ExportKey(id string, withPrivate bool) (KeyMaterial, error) {
 		if withPrivate {
 			priv, err := a.cred.Get(credential.KeyPrivateKey(id))
 			if err != nil {
-				return KeyMaterial{}, domain.NewError(domain.CodeInternal, "读取私钥失败", err)
+				return KeyMaterial{}, domain.NewError(domain.CodeInternal, errReadPrivateKey, err)
 			}
 			out.PrivateKey = priv
 		}

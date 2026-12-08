@@ -20,6 +20,10 @@ import (
 // ErrNotFound 表示指定键没有对应凭证。
 var ErrNotFound = errors.New("未找到凭证")
 
+// SecretsFile 是密文库文件名。新格式把 AES 密钥写在同目录的 credential.key，
+// 盐值与密钥文件必须和它一起备份。
+const SecretsFile = "secrets.json"
+
 // Cipher 是平台相关的加解密实现端口。
 type Cipher interface {
 	Name() string
@@ -39,7 +43,7 @@ type Store interface {
 
 // 凭证键名约定，集中在此避免各处硬编码字符串。
 const (
-	HostPasswordPrefix = "host/"    // host/<id>/password
+	HostPasswordPrefix = "host/" // host/<id>/password
 	HostPassphrasePart = "passphrase"
 	KeyPrivatePrefix   = "key/" // key/<id>/private
 	KeyPassphrasePart  = "passphrase"
@@ -67,6 +71,15 @@ type fileFormat struct {
 	Items   map[string]string `json:"items"`
 }
 
+// sameCipherName 容忍历史版本写过的 AES 别名，避免因为名字不同而拒绝解密。
+func sameCipherName(saved, current string) bool {
+	if strings.EqualFold(saved, current) {
+		return true
+	}
+	return strings.EqualFold(current, "aes-gcm") &&
+		(strings.EqualFold(saved, "aes-256-gcm") || strings.EqualFold(saved, "gcm"))
+}
+
 // FileStore 把加密后的凭证以 JSON 文件保存。
 type FileStore struct {
 	path   string
@@ -83,7 +96,7 @@ func New(dir string) (*FileStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &FileStore{path: filepath.Join(dir, "secrets.json"), cipher: c}, nil
+	return &FileStore{path: filepath.Join(dir, SecretsFile), cipher: c}, nil
 }
 
 func (s *FileStore) Name() string { return s.cipher.Name() }
@@ -103,7 +116,7 @@ func (s *FileStore) read() (fileFormat, error) {
 	if f.Items == nil {
 		f.Items = make(map[string]string)
 	}
-	if f.Cipher != "" && f.Cipher != s.cipher.Name() {
+	if f.Cipher != "" && !sameCipherName(f.Cipher, s.cipher.Name()) {
 		return f, fmt.Errorf("凭证库由 %s 加密，当前实现为 %s，无法读取", f.Cipher, s.cipher.Name())
 	}
 	return f, nil
@@ -151,7 +164,8 @@ func (s *FileStore) Get(key string) (string, error) {
 	}
 	plain, err := s.cipher.Decrypt(raw)
 	if err != nil {
-		return "", fmt.Errorf("解密凭证失败（可能更换了系统用户或主密钥）: %w", err)
+		return "", fmt.Errorf("解密凭证失败：请确认 credential.key / credential.salt 与 secrets.json 属于同一次安装，"+
+			"或设置 %s 为原来的值: %w", masterKeyEnv, err)
 	}
 	return string(plain), nil
 }

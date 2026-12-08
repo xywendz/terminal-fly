@@ -200,6 +200,7 @@ pending ──► running ──┬──► done
 | `known_hosts.json` | 主机指纹（TOFU） | 低 |
 | `secrets.json` | 加密凭证 | 低 |
 | `credential.salt` | 非 Windows 的 KDF 盐值 | 一次 |
+| `credential.key` | 非 Windows 生效的 AES 密钥（首次成功解密后落盘） | 一次 |
 
 **为什么拆这么多文件**：历史是最高频写入源。若与主机配置同文件，每敲一条命令都要
 重写全部连接信息，既慢又容易在异常退出时把配置写坏。拆开后，任一文件损坏也只
@@ -215,15 +216,17 @@ Windows 上 `Rename` 覆盖是原子操作，可避免断电产生半个 JSON。
 明文 ──加密──►   │ DPAPI (CryptProtectData)        │  密文绑定当前系统用户
                  └─────────────────────────────────┘
                  ┌──────────── 其他平台 ───────────┐
-明文 ──加密──►   │ AES-256-GCM，密钥 = KDF(secret) │  密钥来自
-                 └─────────────────────────────────┘  TERMINAL_FLY_MASTER_KEY
-                                                     或本机派生值
+明文 ──加密──►   │ AES-256-GCM，密钥 = KDF(secret) │  首次来自 MASTER_KEY
+                 └─────────────────────────────────┘  或本机派生值；成功后
+                                                      写入 credential.key
 ```
 
 - Windows 使用纯 `syscall` 调用 `crypt32.dll`，**不需要 CGO**，与 `CGO_ENABLED=0`
   的构建方式兼容。
 - 非 Windows 使用 AES-256-GCM；`secrets.json` 记录加密实现名，实现不匹配时直接
-  报错而不是返回乱码。
+  报错而不是返回乱码。密钥第一次成功解密后写入 `credential.key`（0600），
+  后续启动不再依赖主机名/HOME/USER/环境变量；老密文会先尝试用历史派生值解开，
+  成功后透明迁移。密文存在但盐值丢失时直接报错，不允许静默换盐。
 - 空密码不进入加密流程（DPAPI 拒绝空输入），以空串标记。
 
 ### 5.3 凭证键名约定

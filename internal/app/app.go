@@ -35,6 +35,10 @@ const (
 	EventNotify        = "app:notify"
 )
 
+// errReadPrivateKey 在凭证密钥失配时给出可操作的提示，而不是只报"读取失败"。
+const errReadPrivateKey = "读取私钥失败：凭证密钥与数据不匹配，请恢复数据目录下的 " +
+	"credential.key / credential.salt，或设置 TERMINAL_FLY_MASTER_KEY 为原值"
+
 // Options 是构造 App 所需的运行时信息。
 type Options struct {
 	DataDir string

@@ -558,7 +558,7 @@ func (a *App) authMaterials(h domain.Host, in HostInput) ([]sshx.AuthMaterial, e
 			if errors.Is(err, credential.ErrNotFound) {
 				return nil, domain.NewError(domain.CodeNotFound, "未找到该主机关联的私钥", err)
 			}
-			return nil, domain.NewError(domain.CodeInternal, "读取私钥失败", err)
+			return nil, domain.NewError(domain.CodeInternal, errReadPrivateKey, err)
 		}
 		passphrase := ""
 		if in.Passphrase != nil {

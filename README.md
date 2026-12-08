@@ -266,16 +266,21 @@ rz                      # 上传到远端（弹系统文件选择框）
 | `history.json` | 命令历史 |
 | `known_hosts.json` | 已信任的主机指纹 |
 | `secrets.json` | 加密后的密码 / 私钥 / passphrase |
+| `credential.salt` | 非 Windows 的 KDF 盐值（**需与 secrets.json 一起备份**） |
+| `credential.key` | 非 Windows 实际生效的 AES 密钥，0600（**需与 secrets.json 一起备份**） |
 
 安全要点：
 
 - 密码与私钥**只**存在于 `secrets.json`，且经 DPAPI（Windows）或 AES-256-GCM 加密
 - 主机指纹变化会直接拒绝连接并提示，可在“设置 → 安全”里清除某台主机的指纹
-- 备份迁移时，`secrets.json` 只能被同一系统用户解密；跨机器迁移请重新填写密码
+- 非 Windows 首次成功解密凭证后会把生效密钥写入 `credential.key`，以后主机名、用户或启动方式变化都不会导致私钥读不出来
+- 备份迁移时，`secrets.json` 必须与 `credential.salt`、`credential.key` 一起保存；跨机器迁移请重新填写密码
 - 所有配置走 JSON 原子写，进程被杀不会留下半个文件
 
 > 非 Windows 平台若未设置 `TERMINAL_FLY_MASTER_KEY`，会退化为本机派生密钥，
 > 能防随手翻看但挡不住拿到同机同用户的攻击者。生产环境请显式设置该变量。
+> 老版本数据没有 `credential.key` 时，升级后第一次成功读取凭证会自动补齐；
+> 如果盐值已丢失且没有密钥文件，程序会明确报错，不会用新盐把旧密文锁死。
 
 ---
 
