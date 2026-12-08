@@ -81,13 +81,21 @@ export class TerminalHighlighter {
 
   /** 把一段终端输出转换成带高亮 SGR 的字节流；enabled=false 时原样返回。 */
   transform(bytes: Uint8Array, enabled = true): Uint8Array {
-    if (!enabled || bytes.length === 0) {
+    if (bytes.length === 0) return bytes;
+
+    // 全屏程序 / 疑似二进制协议时本块只做透传，但不能丢掉上一块暂存的 token：
+    // readline 重绘会连发 \b，只有几个字节的短块很容易被误判成二进制；
+    // 一旦在这里直接 reset()，已经暂存、还没写屏的提示符文本（含当前目录）
+    // 就会整段消失，表现为上/下键召回的历史命令“盖掉”了提示符。
+    if (!enabled || this.looksBinary(bytes)) {
+      const out: number[] = [];
+      this.flushToken(out, false);
       this.reset();
-      return bytes;
-    }
-    if (this.looksBinary(bytes)) {
-      this.reset();
-      return bytes;
+      if (out.length === 0) return bytes;
+      const merged = new Uint8Array(out.length + bytes.length);
+      merged.set(out, 0);
+      merged.set(bytes, out.length);
+      return merged;
     }
 
     const out: number[] = [];
@@ -151,7 +159,12 @@ export class TerminalHighlighter {
       if (b === 0x0d) {
         this.flushToken(out, true);
         out.push(b);
-        this.appendLineByte(b);
+        // \r 回到行首：readline 会用「\r + 提示符 + 历史命令」重绘整行。
+        // 不清状态的话重绘出的提示符不会被重新识别，召回的命令会被当成
+        // 上一条命令的续行而着色错乱。
+        this.line = [];
+        this.inCommandLine = false;
+        this.commandTokenSeen = false;
         continue;
       }
 
@@ -275,11 +288,14 @@ export class TerminalHighlighter {
 
   /** 控制字符过密时按二进制处理，避免误伤 zmodem / 非文本协议。 */
   private looksBinary(bytes: Uint8Array): boolean {
+    // 太短的块样本不足，几乎都是 shell 重绘片段；按二进制处理只会误伤。
+    if (bytes.length < 64) return false;
     let control = 0;
     for (const b of bytes) {
-      if (b === 0x1b || b === 0x09 || b === 0x0a || b === 0x0d) continue;
+      // \b 是 readline 回退光标的常规手段，不是二进制特征。
+      if (b === 0x1b || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x08) continue;
       if (b < 0x20 || b === 0x7f) control += 1;
     }
-    return control > Math.max(2, bytes.length * 0.05);
+    return control > Math.max(4, bytes.length * 0.1);
   }
 }
