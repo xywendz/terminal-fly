@@ -33,6 +33,8 @@ const (
 	EventTransferTask  = "transfer:task"
 	EventHostKey       = "hostkey:event"
 	EventNotify        = "app:notify"
+	EventSyncState     = "sync:state"
+	EventSyncApplied   = "sync:applied"
 )
 
 // errReadPrivateKey 在凭证密钥失配时给出可操作的提示，而不是只报"读取失败"。
@@ -56,16 +58,19 @@ type App struct {
 	groupMu sync.Mutex
 	groups  *store.GroupStore
 	keys    *store.KeyStore
-	favs  *store.FavoritesStore
-	hist  *store.HistoryStore
-	known *store.KnownHostsStore
-	cred  credential.Store
+	favs    *store.FavoritesStore
+	hist    *store.HistoryStore
+	known   *store.KnownHostsStore
+	cred    credential.Store
+	// syncState 保存同步元数据与三方合并基准；sync 负责后台静默同步。
+	syncState *store.SyncStateStore
+	sync      *SyncManager
 
 	verifier *sshx.HostKeyVerifier
 
-	mu       sync.Mutex
-	sessions map[string]*sessionEntry
-	clients  map[string]*pooledClient
+	mu        sync.Mutex
+	sessions  map[string]*sessionEntry
+	clients   map[string]*pooledClient
 	transfers map[string]*transferEntry
 
 	emitter Emitter
@@ -121,11 +126,13 @@ func New(opts Options) (*App, error) {
 		hist:      store.NewHistoryStore(paths.History),
 		known:     store.NewKnownHostsStore(paths.KnownHosts),
 		cred:      cred,
+		syncState: store.NewSyncStateStore(paths.SyncStatePath(), paths.SyncBasePath()),
 		sessions:  make(map[string]*sessionEntry),
 		clients:   make(map[string]*pooledClient),
 		transfers: make(map[string]*transferEntry),
 		version:   opts.Version,
 	}
+	a.sync = newSyncManager(a)
 	a.verifier = sshx.NewHostKeyVerifier(domain.HostKeyTOFU, a.known, a.onHostKeyEvent)
 	if prefs, err := a.prefs.Load(); err == nil {
 		a.verifier.SetPolicy(prefs.HostKeyPolicy)
@@ -168,6 +175,9 @@ func (a *App) onHostKeyEvent(ev sshx.HostKeyEvent) {
 
 // Close 释放全部会话与连接。
 func (a *App) Close() {
+	if a.sync != nil {
+		a.sync.Stop()
+	}
 	a.mu.Lock()
 	sessions := make([]*sessionEntry, 0, len(a.sessions))
 	for _, s := range a.sessions {

@@ -121,6 +121,9 @@ func main() {
 	// 后端事件（终端数据流、传输进度）通过事件总线推给前端。
 	core.SetEmitter(emitter{wailsApp: wailsApp})
 
+	// GitHub 同步在独立 goroutine 中静默运行；未登录时每轮自检后立即返回。
+	core.StartSync(wailsApp.Context())
+
 	// 手动检查更新：前端设置页（事件）与托盘菜单共用同一条路径。
 	updatesReady := false
 	checkUpdates := func() {

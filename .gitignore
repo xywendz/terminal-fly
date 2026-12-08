@@ -25,3 +25,4 @@ Thumbs.db
 # 本地数据（避免误提交真实主机/凭证）
 /.terminal-fly/
 .workbuddy-ai
+pkg

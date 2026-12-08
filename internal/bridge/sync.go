@@ -1,0 +1,31 @@
+package bridge
+
+import "github.com/xywendz/terminal-fly/internal/app"
+
+// SyncStatus 返回登录状态、最后同步成功时间与最近错误。
+func (b *Bridge) SyncStatus() app.SyncStatus { return b.app.SyncStatus() }
+
+// SyncLoginStart 发起设备码授权，返回展示给用户的验证码与验证地址。
+func (b *Bridge) SyncLoginStart() (app.LoginSession, error) {
+	session, err := b.app.SyncLoginStart()
+	return session, fail(err)
+}
+
+// SyncLoginPoll 推进一次设备码授权；前端按返回的验证码状态决定继续轮询或结束。
+func (b *Bridge) SyncLoginPoll() (app.LoginSession, error) {
+	session, err := b.app.SyncLoginPoll()
+	return session, fail(err)
+}
+
+func (b *Bridge) SyncLoginCancel() { b.app.SyncLoginCancel() }
+
+func (b *Bridge) SyncLogout() error { return fail(b.app.SyncLogout()) }
+
+// SyncNow 立即触发一次同步；前端通过异步绑定调用，不会阻塞界面。
+func (b *Bridge) SyncNow() error { return fail(b.app.SyncNow()) }
+
+// SyncSetGistID 手动指定已有同步 Gist，用于第二台设备自动发现失败时兜底。
+func (b *Bridge) SyncSetGistID(id string) error { return fail(b.app.SyncSetGistID(id)) }
+
+// SyncNotifyActive 由前端在窗口获得焦点时调用，触发一次静默同步检查。
+func (b *Bridge) SyncNotifyActive() { b.app.SyncNotifyActive() }

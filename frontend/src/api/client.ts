@@ -24,6 +24,8 @@ import type {
   ScpResult,
   SessionInfo,
   Settings,
+  SyncStatus,
+  LoginSession,
   TestHostResult,
   TransferTask,
 } from "./types";
@@ -174,6 +176,16 @@ export const api = {
     call<Preferences>("SavePreferences", prefs),
   knownHosts: () => call<Record<string, string>>("KnownHosts"),
   forgetHostKey: (address: string) => call<void>("ForgetHostKey", address),
+
+  // ---------- GitHub 同步 ----------
+  syncStatus: () => call<SyncStatus>("SyncStatus"),
+  syncLoginStart: () => call<LoginSession>("SyncLoginStart"),
+  syncLoginPoll: () => call<LoginSession>("SyncLoginPoll"),
+  syncLoginCancel: () => call<void>("SyncLoginCancel"),
+  syncLogout: () => call<void>("SyncLogout"),
+  syncNow: () => call<void>("SyncNow"),
+  syncSetGistId: (id: string) => call<void>("SyncSetGistID", id),
+  syncNotifyActive: () => call<void>("SyncNotifyActive"),
 };
 
 /** 订阅后端事件，返回取消订阅函数。 */
@@ -192,6 +204,8 @@ export const EVENTS = {
   transferTask: "transfer:task",
   hostKey: "hostkey:event",
   notify: "app:notify",
+  syncState: "sync:state",
+  syncApplied: "sync:applied",
   checkUpdates: "terminal-fly:check-updates",
 } as const;
 

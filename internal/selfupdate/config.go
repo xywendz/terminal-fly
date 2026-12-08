@@ -32,10 +32,13 @@ const (
 	Repository = "https://github.com/" + repository
 
 	checkInterval = 6 * time.Hour
-	checkTimeout  = 10 * time.Minute
+	// A slow mirror can take longer than the old 10m/5m limits for a full
+	// release archive. The outer context must outlast the HTTP client timeout
+	// so the client is the one reporting a useful download error.
+	checkTimeout  = 35 * time.Minute
 	helperTimeout = 45 * time.Second
 	initialDelay  = 10 * time.Second
-	httpTimeout   = 5 * time.Minute
+	httpTimeout   = 30 * time.Minute
 
 	expectedOS   = "windows"
 	expectedArch = "amd64"

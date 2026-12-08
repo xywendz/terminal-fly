@@ -8,14 +8,18 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	githubAPIURL          = "https://api.github.com"
-	directFallbackTimeout = 15 * time.Second
+	githubAPIURL = "https://api.github.com"
+	// The API asset endpoint normally succeeds quickly. Only when it fails do
+	// we fall back to github.com, which can be slow on some networks; 15s was
+	// enough to cut off legitimate large downloads.
+	directFallbackTimeout = 10 * time.Minute
 )
 
 // githubAssetTransport 让发布资产走 API 端点下载。
@@ -32,6 +36,7 @@ type githubAssetTransport struct {
 	mu     sync.Mutex
 	ids    map[string]int64
 	lookup *http.Client
+	cache  *resumeCache
 }
 
 func newGitHubAssetTransport(base http.RoundTripper, apiBase string) *githubAssetTransport {
@@ -48,8 +53,11 @@ func newGitHubAssetTransport(base http.RoundTripper, apiBase string) *githubAsse
 		repo:    repository,
 		ids:     make(map[string]int64),
 		lookup:  &http.Client{Transport: base, Timeout: 15 * time.Second},
+		cache:   newResumeCache(),
 	}
 }
+
+type assetFetch func(*http.Request) (*http.Response, error)
 
 func (t *githubAssetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	tag, name, ok := parseReleaseDownloadURL(req.URL, t.repo)
@@ -57,31 +65,117 @@ func (t *githubAssetTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return t.base.RoundTrip(req)
 	}
 
-	id, err := t.assetID(req.Context(), tag, name)
-	if err != nil {
-		log.Printf("selfupdate: 无法通过 API 定位 %s/%s，回退直连: %v", tag, name, err)
-		return t.direct(req)
-	}
-
-	out := req.Clone(req.Context())
-	out.URL, err = url.Parse(fmt.Sprintf("%s/repos/%s/releases/assets/%d", t.apiBase, t.repo, id))
-	if err != nil {
-		return t.direct(req)
-	}
-	out.Host = out.URL.Host
-	out.Header.Set("Accept", "application/octet-stream")
-
-	resp, err := t.base.RoundTrip(out)
-	if err != nil || resp.StatusCode >= 400 {
-		if resp != nil {
-			_ = resp.Body.Close()
+	// Keep release assets resumable across retries and restarts. Checksum
+	// files pass through the same path; they are small and cheap to cache.
+	key := t.apiBase + "\x00" + tag + "\x00" + name
+	fetch := func(r *http.Request) (*http.Response, error) {
+		id, err := t.assetID(r.Context(), tag, name)
+		if err == nil {
+			out := r.Clone(r.Context())
+			out.URL, err = url.Parse(fmt.Sprintf("%s/repos/%s/releases/assets/%d", t.apiBase, t.repo, id))
+			if err == nil {
+				out.Host = out.URL.Host
+				out.Header.Set("Accept", "application/octet-stream")
+				resp, roundTripErr := t.base.RoundTrip(out)
+				if roundTripErr == nil && resp.StatusCode < 400 {
+					return resp, nil
+				}
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+				if roundTripErr != nil {
+					err = roundTripErr
+				} else {
+					err = fmt.Errorf("API 资产下载返回 HTTP %d", resp.StatusCode)
+				}
+			}
 		}
-		return t.direct(req)
+		log.Printf("selfupdate: 无法通过 API 定位 %s/%s，回退直连: %v", tag, name, err)
+		return t.direct(r)
 	}
-	return resp, nil
+	return t.roundTripCached(req, key, fetch)
 }
 
-// direct 用较短的超时直连，避免被墙的 github.com 把整个检查卡死。
+// roundTripCached turns a plain GET into a Range request when a usable partial
+// download exists, then presents the cached prefix plus the new bytes as one
+// complete response. Any inconsistency restarts the download from zero.
+func (t *githubAssetTransport) roundTripCached(req *http.Request, key string, fetch assetFetch) (*http.Response, error) {
+	if req.Header.Get("Range") != "" {
+		return fetch(req)
+	}
+
+	offset, etag, lastModified, ok := t.cache.load(key)
+	if !ok || offset <= 0 {
+		return t.roundTripFresh(req, key, fetch)
+	}
+
+	resume := req.Clone(req.Context())
+	resume.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	if etag != "" {
+		resume.Header.Set("If-Range", etag)
+	} else if lastModified != "" {
+		resume.Header.Set("If-Range", lastModified)
+	}
+
+	resp, err := fetch(resume)
+	if err != nil {
+		// A transport failure keeps the partial file for the next attempt.
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp.Body.Close()
+		t.cache.remove(key)
+		return t.roundTripFresh(req, key, fetch)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp, nil
+	}
+	if resp.StatusCode != http.StatusPartialContent {
+		// The server ignored Range (or If-Range rejected our validator):
+		// use the fresh 200 body instead of stitching mismatched bytes.
+		_ = resp.Body.Close()
+		t.cache.remove(key)
+		return t.roundTripFresh(req, key, fetch)
+	}
+
+	start, _, total, valid := parseContentRange(resp.Header.Get("Content-Range"))
+	if !valid || start != offset {
+		_ = resp.Body.Close()
+		t.cache.remove(key)
+		return t.roundTripFresh(req, key, fetch)
+	}
+	prefix, err := os.Open(t.cache.dataPath(key))
+	if err != nil {
+		_ = resp.Body.Close()
+		t.cache.remove(key)
+		return t.roundTripFresh(req, key, fetch)
+	}
+	appendFile, err := t.cache.continueAt(key)
+	if err != nil {
+		_ = prefix.Close()
+		_ = resp.Body.Close()
+		t.cache.remove(key)
+		return t.roundTripFresh(req, key, fetch)
+	}
+	if total <= 0 && resp.ContentLength > 0 {
+		total = offset + resp.ContentLength
+	}
+	return t.cache.wrapResponse(resp, key, prefix, appendFile, total), nil
+}
+
+func (t *githubAssetTransport) roundTripFresh(req *http.Request, key string, fetch assetFetch) (*http.Response, error) {
+	resp, err := fetch(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp, nil
+	}
+	return t.cache.wrapFresh(resp, key), nil
+}
+
+// direct 在 API 资产端点不可用时直连 github.com，并保留一个较长但有界的
+// 超时：既能下载大文件，也不会让被阻断的网络无限期卡住更新流程。
 func (t *githubAssetTransport) direct(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(req.Context(), directFallbackTimeout)
 	resp, err := t.base.RoundTrip(req.WithContext(ctx))

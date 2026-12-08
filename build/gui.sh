@@ -43,6 +43,9 @@ rm -rf "$APP"
 mkdir -p "$BIN_DIR" "$RES_DIR"
 
 LD_FLAGS="-s -w -X github.com/xywendz/terminal-fly/internal/bridge.Version=$version"
+if [ -n "${TERMINAL_FLY_GITHUB_CLIENT_ID:-}" ]; then
+  LD_FLAGS="$LD_FLAGS -X github.com/xywendz/terminal-fly/internal/platform/github.ClientID=$TERMINAL_FLY_GITHUB_CLIENT_ID"
+fi
 
 build_arch() {
   echo "==> Building darwin/$1"

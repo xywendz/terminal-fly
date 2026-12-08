@@ -9,6 +9,9 @@ import type {
   Preferences,
   SessionInfo,
   SessionLogEvent,
+  SyncAppliedEvent,
+  SyncEvent,
+  SyncStatus,
   TerminalDataEvent,
 } from "./api/types";
 import BatchPanel from "./components/BatchPanel.vue";
@@ -30,6 +33,7 @@ import { clearTerminalHandlers, dispatchTerminalData } from "./runtime/terminalB
 import { confirmAction } from "./stores/confirm";
 import { useToastStore } from "./stores/toast";
 import { useWorkspaceStore } from "./stores/workspace";
+import { formatRelative } from "./utils/format";
 import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_RAIL_WIDTH,
@@ -298,6 +302,9 @@ const paletteQuery = ref("");
 const paletteIndex = ref(0);
 
 const keys = ref<Awaited<ReturnType<typeof api.listKeys>>>([]);
+const syncStatus = ref<SyncStatus | null>(null);
+/** 远端数据落地后递增，让收藏面板等重新读取。 */
+const dataRefreshKey = ref(0);
 
 const preferences = computed<Preferences | null>(() => ws.preferences);
 const hasSession = computed(() => ws.sessions.length > 0);
@@ -358,16 +365,41 @@ onMounted(async () => {
       const level = event.level === "success" ? "success" : event.level === "error" ? "error" : event.level === "warning" ? "warning" : "info";
       toast.push(level, event.message);
     }),
+    onEvent<SyncEvent>(EVENTS.syncState, (event) => {
+      if (!event) return;
+      syncStatus.value = event;
+    }),
+    onEvent<SyncAppliedEvent>(EVENTS.syncApplied, (event) => {
+      // 同步本身保持静默；只在远端数据真的落地时刷新界面。
+      void ws.refreshHosts();
+      void refreshKeys();
+      dataRefreshKey.value += 1;
+      if (event?.missing_private_keys) {
+        toast.warning(`有 ${event.missing_private_keys} 个密钥缺少私钥，请在本机重新导入后再连接`);
+      }
+    }),
   ];
 
   window.addEventListener("keydown", onGlobalKeydown);
   window.addEventListener("resize", onWindowResize);
+  window.addEventListener("focus", onWindowFocus);
+  try {
+    syncStatus.value = await api.syncStatus();
+  } catch {
+    syncStatus.value = null;
+  }
 });
+
+/** 窗口重新获得焦点时做一次静默检查，后端会比较哈希后决定是否真的同步。 */
+function onWindowFocus() {
+  void api.syncNotifyActive().catch(() => undefined);
+}
 
 onBeforeUnmount(() => {
   offs.forEach((off) => off());
   window.removeEventListener("keydown", onGlobalKeydown);
   window.removeEventListener("resize", onWindowResize);
+  window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("pointermove", onResizeMove);
   window.removeEventListener("pointerup", onResizeEnd);
   window.removeEventListener("pointercancel", onResizeEnd);
@@ -748,6 +780,7 @@ const statusText = computed(() => {
             :preferences="preferences"
             :has-session="hasSession"
             :active="true"
+            :refresh-key="dataRefreshKey"
             @send="sendToTerminal"
           />
         </aside>
@@ -762,6 +795,15 @@ const statusText = computed(() => {
       <span v-if="ws.sessions.length > 0" class="statusbar__item faint">
         {{ ws.sessions.length }} 个会话
       </span>
+      <button
+        v-if="syncStatus?.logged_in"
+        class="statusbar__item statusbar__btn"
+        :title="syncStatus.last_error || 'GitHub 同步：点击打开设置'"
+        @click="settingsOpen = true"
+      >
+        <Icon name="refresh" :size="12" />
+        {{ syncStatus.state === "error" ? "同步待重试" : `已同步 · ${formatRelative(syncStatus.last_success_at)}` }}
+      </button>
       <div class="spacer" />
       <span class="statusbar__item faint" :title="ws.settings?.data_dir">
         <Icon name="shield" :size="12" />

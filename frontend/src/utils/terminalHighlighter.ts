@@ -11,6 +11,8 @@
  * 4. token 与转义序列都可能跨 chunk，保留必要状态，保证半截数据不被误判。
  * 5. 命令行 token 逐字节写屏，避免用户输入要等空格/回车才显示；普通输出
  *    才缓冲到 token 结束再着色（输出已生成，缓冲不产生可见延迟）。
+ * 6. readline 召回历史命令时用「光标定位 + 只重写行尾 + EL 擦除」局部重绘，
+ *    这段文本必须原样立即写屏，不能缓存、也不能插入着色 SGR。
  */
 
 type TokenKind = "command" | "flag" | "file";
@@ -67,6 +69,8 @@ export class TerminalHighlighter {
   private sgr = "";
   /** 跨 chunk 未完整的转义序列。 */
   private pendingEscape: number[] = [];
+  /** readline 局部重绘中：后续字节原样写屏，不缓存、不着色。 */
+  private redraw = false;
 
   reset(): void {
     this.line = [];
@@ -77,6 +81,7 @@ export class TerminalHighlighter {
     this.tokenOpen = false;
     this.sgr = "";
     this.pendingEscape = [];
+    this.redraw = false;
   }
 
   /** 把一段终端输出转换成带高亮 SGR 的字节流；enabled=false 时原样返回。 */
@@ -120,6 +125,7 @@ export class TerminalHighlighter {
       for (let i = emitFrom; i < end; i += 1) out.push(merged[i]!);
       this.recordSgr(merged, 0, end);
       this.appendLine(merged, emitFrom, end);
+      if (this.isCursorMove(merged, 0, end)) this.redraw = true;
       this.pendingEscape = [];
       start = end - oldLength;
     }
@@ -142,6 +148,7 @@ export class TerminalHighlighter {
         for (let j = i; j < end; j += 1) out.push(bytes[j]!);
         this.recordSgr(bytes, i, end);
         this.appendLine(bytes, i, end);
+        if (this.isCursorMove(bytes, i, end)) this.redraw = true;
         i = end - 1;
         continue;
       }
@@ -153,6 +160,7 @@ export class TerminalHighlighter {
         this.line = [];
         this.inCommandLine = false;
         this.commandTokenSeen = false;
+        this.redraw = false;
         continue;
       }
 
@@ -165,6 +173,7 @@ export class TerminalHighlighter {
         this.line = [];
         this.inCommandLine = false;
         this.commandTokenSeen = false;
+        this.redraw = true;
         continue;
       }
 
@@ -173,6 +182,14 @@ export class TerminalHighlighter {
         out.push(b);
         this.appendLineByte(b);
         this.detectPrompt();
+        continue;
+      }
+
+      if (this.redraw) {
+        // readline 召回历史命令时只重写行尾的若干字符，并紧跟 CUP/EL 控制序列。
+        // 这里原样逐字节写屏，既不缓存也不插入 SGR，避免最后几个字符错位。
+        this.appendLineByte(b);
+        out.push(b);
         continue;
       }
 
@@ -206,6 +223,18 @@ export class TerminalHighlighter {
     }
 
     return Uint8Array.from(out);
+  }
+
+  /** 光标定位/移动序列：其后是 readline 的局部重绘文本，必须原样写屏。 */
+  private isCursorMove(bytes: ArrayLike<number>, start: number, end: number): boolean {
+    if (end < start + 3 || bytes[start + 1] !== 0x5b) return false;
+    const final = bytes[end - 1]!;
+    // H/f=绝对定位，A/B/C/D=相对移动，E/F=下一/上一行首，G=绝对列。
+    return (
+      final === 0x48 || final === 0x66 ||
+      final === 0x41 || final === 0x42 || final === 0x43 || final === 0x44 ||
+      final === 0x45 || final === 0x46 || final === 0x47
+    );
   }
 
   /** 返回转义序列的结束下标（不含）；数据不完整时返回 -1。 */
@@ -258,6 +287,8 @@ export class TerminalHighlighter {
     if (PROMPT_RE.test(text)) {
       this.inCommandLine = true;
       this.commandTokenSeen = false;
+      // 提示符重绘完成，后续输入恢复正常着色。
+      this.redraw = false;
     }
   }
 

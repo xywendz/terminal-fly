@@ -19,6 +19,8 @@ const props = defineProps<{
   preferences: Preferences | null;
   hasSession: boolean;
   active: boolean;
+  /** 后端同步落地后递增，触发重新读取收藏。 */
+  refreshKey?: number;
 }>();
 
 const emit = defineEmits<{ send: [command: string, execute: boolean] }>();
@@ -84,6 +86,7 @@ async function reload() {
 
 onMounted(reload);
 watch(() => props.active, (active) => active && reload());
+watch(() => props.refreshKey, () => void reload());
 
 /** 构建目录树（两级以上嵌套也能正确渲染）。 */
 interface FolderNode extends Folder {

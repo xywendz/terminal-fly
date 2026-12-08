@@ -65,8 +65,12 @@ $env:CGO_ENABLED = "0"
 $env:GOOS = "windows"
 
 New-Item -ItemType Directory -Force -Path dist | Out-Null
+$ldflags = "-s -w -buildid= -H windowsgui -X github.com/xywendz/terminal-fly/internal/bridge.Version=$version"
+if ($env:TERMINAL_FLY_GITHUB_CLIENT_ID) {
+  $ldflags += " -X github.com/xywendz/terminal-fly/internal/platform/github.ClientID=$env:TERMINAL_FLY_GITHUB_CLIENT_ID"
+}
 go build -trimpath `
-  -ldflags "-s -w -buildid= -H windowsgui -X github.com/xywendz/terminal-fly/internal/bridge.Version=$version" `
+  -ldflags "$ldflags" `
   -o dist/terminal-fly-gui.exe ./cmd/terminal-fly-gui
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

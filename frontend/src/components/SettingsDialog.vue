@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Browser, Dialogs } from "@wailsio/runtime";
-import { ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { api, requestUpdateCheck, toAppError } from "../api/client";
-import type { HostKeyPolicy, Preferences, Settings } from "../api/types";
+import type { HostKeyPolicy, LoginSession, Preferences, Settings, SyncStatus } from "../api/types";
 import { confirmAction } from "../stores/confirm";
 import { useToastStore } from "../stores/toast";
 import { useWorkspaceStore } from "../stores/workspace";
+import { formatDateTime, formatRelative } from "../utils/format";
 import Icon from "./ui/Icon.vue";
 import Modal from "./ui/Modal.vue";
 
@@ -20,16 +21,158 @@ const prefs = ref<Preferences | null>(null);
 const saving = ref(false);
 const knownHosts = ref<Record<string, string>>({});
 
+const syncStatus = ref<SyncStatus | null>(null);
+const loginSession = ref<LoginSession | null>(null);
+const gistId = ref("");
+const syncBusy = ref(false);
+let loginTimer = 0;
+
+const syncStateText = computed(() => {
+  const state = syncStatus.value?.state ?? "disabled";
+  if (state === "syncing") return "正在同步";
+  if (state === "error") return "同步失败，等待重试";
+  if (state === "login") return "等待 GitHub 授权";
+  if (state === "idle") return "已就绪";
+  return "未登录";
+});
+
+async function refreshSyncStatus() {
+  try {
+    syncStatus.value = await api.syncStatus();
+    gistId.value = syncStatus.value?.gist_id ?? "";
+    if (syncStatus.value?.state === "login") {
+      await pollLogin();
+    } else {
+      stopLoginPolling();
+    }
+  } catch {
+    syncStatus.value = null;
+  }
+}
+
+function stopLoginPolling() {
+  if (loginTimer) {
+    window.clearInterval(loginTimer);
+    loginTimer = 0;
+  }
+}
+
+async function pollLogin() {
+  try {
+    const session = await api.syncLoginPoll();
+    loginSession.value = session;
+    if (session.status === "success") {
+      stopLoginPolling();
+      toast.success("GitHub 登录成功，同步已在后台启动");
+      await refreshSyncStatus();
+    } else if (session.status === "expired" || session.status === "denied") {
+      stopLoginPolling();
+      toast.warning(session.status === "denied" ? "已拒绝 GitHub 授权" : "授权已过期，请重试");
+      await refreshSyncStatus();
+    }
+  } catch {
+    /* 轮询期间的瞬时错误忽略，下一轮继续 */
+  }
+}
+
+async function startLogin() {
+  try {
+    loginSession.value = await api.syncLoginStart();
+    await refreshSyncStatus();
+    stopLoginPolling();
+    loginTimer = window.setInterval(() => void pollLogin(), 2000);
+  } catch (err) {
+    toast.error(toAppError(err).message);
+  }
+}
+
+async function cancelLogin() {
+  stopLoginPolling();
+  loginSession.value = null;
+  try {
+    await api.syncLoginCancel();
+  } catch {
+    /* 取消时后端可能已经完成授权，忽略 */
+  }
+  await refreshSyncStatus();
+}
+
+async function openVerifyUrl() {
+  const url = loginSession.value?.verification_uri;
+  if (!url) return;
+  try {
+    await Browser.OpenURL(url);
+  } catch {
+    window.open(url, "_blank");
+  }
+}
+
+async function copyLoginCode() {
+  const code = loginSession.value?.user_code;
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    toast.success("验证码已复制");
+  } catch {
+    toast.warning("复制失败，请手动输入");
+  }
+}
+
+async function syncNow() {
+  syncBusy.value = true;
+  try {
+    await api.syncNow();
+    await refreshSyncStatus();
+  } catch (err) {
+    toast.error(toAppError(err).message);
+  } finally {
+    syncBusy.value = false;
+  }
+}
+
+async function applyGistId() {
+  try {
+    await api.syncSetGistId(gistId.value.trim());
+    toast.success("已切换同步 Gist");
+    await refreshSyncStatus();
+  } catch (err) {
+    toast.error(toAppError(err).message);
+  }
+}
+
+async function logout() {
+  const ok = await confirmAction({
+    title: "退出 GitHub 登录",
+    message: "确定退出并停止同步吗？",
+    detail: "本机保存的 token 会被删除；远端私有 Gist 与已同步的数据不会删除。",
+    confirmText: "退出登录",
+  });
+  if (!ok) return;
+  try {
+    await api.syncLogout();
+    toast.success("已退出登录");
+    await refreshSyncStatus();
+  } catch (err) {
+    toast.error(toAppError(err).message);
+  }
+}
+
+onBeforeUnmount(stopLoginPolling);
+
 watch(
   () => props.open,
   async (open) => {
-    if (!open) return;
+    if (!open) {
+      stopLoginPolling();
+      return;
+    }
     prefs.value = props.settings ? { ...props.settings.preferences } : null;
     try {
       knownHosts.value = await api.knownHosts();
     } catch {
       knownHosts.value = {};
     }
+    await refreshSyncStatus();
   },
 );
 
@@ -228,6 +371,68 @@ async function forgetHost(address: string) {
       </section>
 
       <section class="sect">
+        <h3>GitHub 同步</h3>
+        <template v-if="syncStatus?.logged_in">
+          <div class="kv">
+            <span class="dim">账号</span>
+            <span class="mono">{{ syncStatus.login || "已登录" }}</span>
+          </div>
+          <div class="kv">
+            <span class="dim">最后同步成功</span>
+            <span :title="formatDateTime(syncStatus.last_success_at)">
+              {{ formatRelative(syncStatus.last_success_at) }}
+            </span>
+          </div>
+          <div class="kv">
+            <span class="dim">状态</span>
+            <span>{{ syncStateText }}</span>
+          </div>
+          <p v-if="syncStatus.last_error" class="field-hint sync-error">
+            最近错误：{{ syncStatus.last_error }}
+          </p>
+          <div class="field">
+            <label>同步 Gist ID（换设备时手动指定，留空则自动发现）</label>
+            <div class="input-row">
+              <input v-model="gistId" spellcheck="false" placeholder="例如 0123456789abcdef" />
+              <button class="btn btn--sm" :disabled="syncBusy" @click="applyGistId">应用</button>
+            </div>
+          </div>
+          <div class="sync-actions">
+            <button class="btn btn--sm" :disabled="syncBusy" @click="syncNow">
+              <Icon name="refresh" :size="13" /> 立即同步
+            </button>
+            <button class="btn btn--sm" @click="logout">退出登录</button>
+          </div>
+        </template>
+        <template v-else>
+          <p class="field-hint">
+            登录后在后台静默同步主机、分组、收藏与密钥元数据到私有 Gist。密码、私钥、命令历史不会上传。
+            GitHub 的 gist 权限可读写账号下所有 Gist，请知悉。
+          </p>
+          <div class="sync-actions">
+            <button class="btn btn--primary btn--sm" :disabled="!!loginSession" @click="startLogin">
+              使用 GitHub 登录
+            </button>
+          </div>
+        </template>
+
+        <div v-if="loginSession && loginSession.status === 'pending'" class="login-box">
+          <p class="login-box__text">在浏览器打开下方地址，输入验证码完成授权：</p>
+          <div class="login-box__code">{{ loginSession.user_code }}</div>
+          <div class="sync-actions">
+            <button class="btn btn--sm" @click="openVerifyUrl">
+              <Icon name="link" :size="13" /> 打开授权页面
+            </button>
+            <button class="btn btn--sm" @click="copyLoginCode">
+              <Icon name="copy" :size="13" /> 复制验证码
+            </button>
+            <button class="btn btn--sm" @click="cancelLogin">取消</button>
+          </div>
+          <p class="field-hint">正在等待授权，完成后会自动关闭；授权码有效期 15 分钟。</p>
+        </div>
+      </section>
+
+      <section class="sect">
         <h3>关于</h3>
         <div class="about">
           <div class="kv">
@@ -302,6 +507,41 @@ async function forgetHost(address: string) {
   align-items: center;
   gap: 10px;
   font-size: 12px;
+}
+
+.sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.sync-error {
+  color: var(--danger);
+}
+
+.login-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.login-box__text {
+  margin: 0;
+  font-size: 12px;
+}
+
+.login-box__code {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--panel-2);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  letter-spacing: 0.12em;
 }
 
 .known {

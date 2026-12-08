@@ -276,3 +276,31 @@ export interface NotifyEvent {
   level: "info" | "success" | "warning" | "error";
   message: string;
 }
+
+/** GitHub 同步状态。time.Time 零值在 JSON 中可能被序列化为空串，展示时需容错。 */
+export interface SyncStatus {
+  logged_in: boolean;
+  login?: string;
+  /** disabled | login | idle | syncing | error */
+  state: string;
+  last_success_at?: string;
+  last_error?: string;
+  gist_id?: string;
+}
+
+/** 设备码授权过程中展示给用户的公开信息。 */
+export interface LoginSession {
+  user_code: string;
+  verification_uri: string;
+  expires_at?: string;
+  /** pending | success | expired | denied | none */
+  status: string;
+}
+
+export interface SyncEvent extends SyncStatus {
+  login_session?: LoginSession;
+}
+
+export interface SyncAppliedEvent {
+  missing_private_keys?: number;
+}

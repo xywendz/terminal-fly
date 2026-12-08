@@ -66,6 +66,7 @@
 - **命令收藏夹** —— 多级目录分类，点击可“插入不执行”或“直接执行”，并记录使用次数
 - **批量执行** —— 勾选多个会话，把一组命令并行或串行下发，可设间隔、可中途停止
 - **快速连接** —— `Ctrl + K` 唤起面板，输入主机名或地址回车即连
+- **GitHub 同步** —— 设备码登录，私有 Gist 后台静默同步连接与收藏，状态栏显示最后成功时间
 
 **传输**
 
@@ -268,6 +269,8 @@ rz                      # 上传到远端（弹系统文件选择框）
 | `secrets.json` | 加密后的密码 / 私钥 / passphrase |
 | `credential.salt` | 非 Windows 的 KDF 盐值（**需与 secrets.json 一起备份**） |
 | `credential.key` | 非 Windows 实际生效的 AES 密钥，0600（**需与 secrets.json 一起备份**） |
+| `sync_state.json` | GitHub 同步状态：最后成功时间、Gist ID、ETag、基准哈希 |
+| `sync_base.json` | 三方合并用的上一轮快照 |
 
 安全要点：
 
@@ -276,6 +279,8 @@ rz                      # 上传到远端（弹系统文件选择框）
 - 非 Windows 首次成功解密凭证后会把生效密钥写入 `credential.key`，以后主机名、用户或启动方式变化都不会导致私钥读不出来
 - 备份迁移时，`secrets.json` 必须与 `credential.salt`、`credential.key` 一起保存；跨机器迁移请重新填写密码
 - 所有配置走 JSON 原子写，进程被杀不会留下半个文件
+- GitHub 同步使用设备码授权与私有 Gist，只上传主机 / 分组 / 收藏 / 命令与密钥元数据；密码、私钥、命令历史只留在本机
+- OAuth Client ID 属于公开值，可安全固定在客户端；Client Secret 不参与本项目的设备码流程。配置方法见 [`docs/github-oauth.md`](./docs/github-oauth.md)
 
 > 非 Windows 平台若未设置 `TERMINAL_FLY_MASTER_KEY`，会退化为本机派生密钥，
 > 能防随手翻看但挡不住拿到同机同用户的攻击者。生产环境请显式设置该变量。
@@ -308,7 +313,7 @@ Windows 的 OpenSSH 默认 shell 是 `cmd.exe`，PTY 行为与 Linux 略有差�
 程序只允许一个实例：第二次启动会被拦下，并把已经在运行的窗口带到前台。没看到窗口就去右下角托盘区找；想彻底退出请用托盘菜单里的“退出”，直接关窗口只是收进托盘。
 
 **配置能同步到另一台电脑吗？**
-把 `~/.terminal-fly` 拷过去即可，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。
+可以。在「设置 → GitHub 同步」登录后会静默同步到自己的私有 Gist，状态栏显示最后一次同步成功时间；主机、分组、收藏、命令与密钥元数据会合并，密码 / 私钥 / 历史不会上传。没有登录 GitHub 时，仍然可以拷贝 `~/.terminal-fly`，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。Client ID 配置见 [`docs/github-oauth.md`](./docs/github-oauth.md)。
 
 ---
 
@@ -340,7 +345,7 @@ go vet ./internal/...               # 静态检查
 cd frontend && npm run typecheck    # 前端类型检查
 ```
 
-架构与业务设计的完整说明见 [`project.md`](./project.md)。
+架构与业务设计的完整说明见 [`project.md`](./project.md)；GitHub 登录 / 同步的 Client ID 配置见 [`docs/github-oauth.md`](./docs/github-oauth.md)。
 
 ### 发布
 
