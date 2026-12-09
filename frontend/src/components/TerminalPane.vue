@@ -68,6 +68,16 @@ const terminalTheme = {
   brightWhite: "#f0f6fc",
 };
 
+/** 从系统剪贴板读取文本并粘贴到终端（右键 / Ctrl+V 共用）。 */
+async function pasteFromClipboard() {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text) term?.paste(text);
+  } catch {
+    /* 剪贴板权限被拒绝时忽略 */
+  }
+}
+
 function buildTerminal() {
   const prefs = props.preferences;
   term = new Terminal({
@@ -121,6 +131,37 @@ function buildTerminal() {
     if (selection) void navigator.clipboard.writeText(selection).catch(() => undefined);
   });
 
+  // Ctrl+V：从系统剪贴板粘贴，而不是把 ^V 当控制字符发给远端。
+  // 浏览器仍可能同时派发原生 paste 事件，捕获阶段拦掉，避免粘贴两次。
+  let ctrlVPending = false;
+  term.attachCustomKeyEventHandler((event) => {
+    if (
+      event.type === "keydown" &&
+      event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      event.key.toLowerCase() === "v"
+    ) {
+      event.preventDefault();
+      ctrlVPending = true;
+      // 若浏览器没有派发 paste 事件，也别让标志残留影响后续粘贴。
+      window.setTimeout(() => { ctrlVPending = false; }, 0);
+      void pasteFromClipboard();
+      return false;
+    }
+    return true;
+  });
+  host.value?.addEventListener(
+    "paste",
+    (event) => {
+      if (!ctrlVPending) return;
+      ctrlVPending = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true,
+  );
+
   // 右键：有选中内容时复制，否则粘贴。
   host.value?.addEventListener("contextmenu", async (event) => {
     event.preventDefault();
@@ -130,12 +171,7 @@ function buildTerminal() {
       term?.clearSelection();
       return;
     }
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) term?.paste(text);
-    } catch {
-      /* 剪贴板权限被拒绝时忽略 */
-    }
+    void pasteFromClipboard();
   });
 
   tracker = new CommandTracker();
