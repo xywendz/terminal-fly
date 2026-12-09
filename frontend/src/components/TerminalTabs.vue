@@ -26,7 +26,6 @@ const emit = defineEmits<{
   activate: [id: string];
   close: [id: string];
   closeMany: [ids: string[]];
-  create: [];
   retry: [hostId: string];
   /** 新区域还没有会话，交给上层打开快速连接面板。 */
   pick: [leafId: string];
@@ -257,11 +256,6 @@ function closeRegion(leafId: string) {
 function closeActivePane() {
   if (panes.leafCount <= 1) return;
   closeRegion(panes.focusedLeafId);
-}
-
-function createIn(leafId: string) {
-  panes.focus(leafId);
-  emit("create");
 }
 
 function pickIn(leafId: string) {
@@ -796,7 +790,7 @@ function onMenuKeydown(event: KeyboardEvent) {
               </span>
             </button>
 
-            <button class="tab tab--add" title="新建连接" @click.stop="createIn(slot.leaf.id)">
+            <button class="tab tab--add" title="打开新的会话连接（从连接列表选择）" @click.stop="pickIn(slot.leaf.id)">
               <Icon name="plus" :size="14" />
             </button>
           </div>

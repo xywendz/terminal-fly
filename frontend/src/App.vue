@@ -319,8 +319,27 @@ const paletteResults = computed(() => {
     ? ws.hosts.filter((h) =>
         `${h.name} ${h.address} ${h.username} ${h.group}`.toLowerCase().includes(kw),
       )
-    : ws.hosts;
-  return list.slice(0, 8);
+    : [...ws.hosts];
+  // 按分组排序（组内保持原顺序），让列表显示顺序与键盘上下选择的顺序一致。
+  // 未分组的连接排在最后。
+  return list.sort((a, b) => {
+    const ga = a.group?.trim() ?? "";
+    const gb = b.group?.trim() ?? "";
+    if (!ga || !gb) return Number(!ga) - Number(!gb);
+    return ga.localeCompare(gb, "zh-CN");
+  });
+});
+
+/** 连接列表按分组分段；index 保留主机在扁平列表中的位置，供键盘导航复用。 */
+const paletteSections = computed(() => {
+  const map = new Map<string, { host: Host; index: number }[]>();
+  paletteResults.value.forEach((host, index) => {
+    const key = host.group?.trim() ?? "";
+    const list = map.get(key) ?? [];
+    list.push({ host, index });
+    map.set(key, list);
+  });
+  return Array.from(map, ([key, items]) => ({ key, label: key || "未分组", items }));
 });
 
 // ---------- 事件订阅 ----------
@@ -769,7 +788,6 @@ const statusText = computed(() => {
           @activate="ws.activate"
           @close="closeSession"
           @close-many="closeMany"
-          @create="openNewHost"
           @retry="retryConnect"
           @pick="pickConnectionForPane"
         />
@@ -922,10 +940,10 @@ const statusText = computed(() => {
 
     <Modal
       :open="paletteOpen"
-      title="快速连接"
+      :title="pendingLeaf ? '选择连接' : '快速连接'"
       :subtitle="
         pendingLeaf
-          ? '连接会打开在当前分屏中；输入主机名或地址回车'
+          ? '从列表中选择一台主机打开会话，也可输入主机名或地址搜索'
           : '输入主机名、地址或分组，回车连接'
       "
       width="520px"
@@ -940,18 +958,24 @@ const statusText = computed(() => {
         @keydown="onPaletteKey"
       />
       <div class="palette__list">
-        <button
-          v-for="(host, index) in paletteResults"
-          :key="host.id"
-          class="palette__item"
-          :class="{ 'palette__item--active': index === paletteIndex }"
-          @click="pickPaletteHost(host)"
-          @mouseenter="paletteIndex = index"
-        >
-          <span class="palette__dot" :style="{ background: host.color || 'var(--text-faint)' }" />
-          <span class="palette__name truncate">{{ host.name }}</span>
-          <span class="palette__addr mono truncate">{{ host.username }}@{{ host.address }}</span>
-        </button>
+        <template v-for="section in paletteSections" :key="section.key">
+          <div v-if="paletteSections.length > 1 || section.key" class="palette__group">
+            <span class="truncate">{{ section.label }}</span>
+            <span class="palette__group-count">{{ section.items.length }}</span>
+          </div>
+          <button
+            v-for="item in section.items"
+            :key="item.host.id"
+            class="palette__item"
+            :class="{ 'palette__item--active': item.index === paletteIndex }"
+            @click="pickPaletteHost(item.host)"
+            @mouseenter="paletteIndex = item.index"
+          >
+            <span class="palette__dot" :style="{ background: item.host.color || 'var(--text-faint)' }" />
+            <span class="palette__name truncate">{{ item.host.name }}</span>
+            <span class="palette__addr mono truncate">{{ item.host.username }}@{{ item.host.address }}</span>
+          </button>
+        </template>
         <div v-if="paletteResults.length === 0" class="empty">
           <p>没有匹配的主机</p>
         </div>
@@ -1263,6 +1287,31 @@ const statusText = computed(() => {
   gap: 2px;
   max-height: 300px;
   overflow-y: auto;
+}
+
+.palette__group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 9px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+
+.palette__group:not(:first-child) {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.palette__group-count {
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-dim);
 }
 
 .palette__item {
