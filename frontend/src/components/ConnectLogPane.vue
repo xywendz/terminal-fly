@@ -12,7 +12,7 @@ import {
 import Icon from "./ui/Icon.vue";
 
 const props = defineProps<{ session: SessionInfo }>();
-const emit = defineEmits<{ retry: [hostId: string]; close: [id: string] }>();
+const emit = defineEmits<{ retry: [sessionId: string]; close: [id: string] }>();
 
 const listEl = ref<HTMLElement | null>(null);
 const entries = computed(() => getConnectLog(props.session.id));
@@ -70,7 +70,7 @@ function levelLabel(level: string): string {
           连接失败：{{ props.session.exit_reason || "请查看上方日志" }}
         </span>
         <div class="spacer" />
-        <button class="btn btn--sm" @click="emit('retry', props.session.host_id)">
+        <button class="btn btn--sm" @click="emit('retry', props.session.id)">
           <Icon name="refresh" :size="13" /> 重试
         </button>
         <button class="btn btn--sm btn--danger" @click="emit('close', props.session.id)">

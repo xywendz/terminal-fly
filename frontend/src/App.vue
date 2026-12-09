@@ -573,14 +573,19 @@ async function closeMany(ids: string[]) {
   }
 }
 
-/** 连接失败日志页上的"重试"：关掉占位标签，按原主机重新连接。 */
-async function retryConnect(hostId: string) {
-  const host = ws.hosts.find((h) => h.id === hostId);
+/** 断开/失败标签的重连：清理旧会话运行时数据，在原标签位置重新建链。 */
+async function reconnectSession(id: string) {
+  const session = ws.sessions.find((s) => s.id === id);
+  if (!session) return;
+  const host = ws.hosts.find((h) => h.id === session.host_id);
   if (!host) {
     toast.error("找不到原主机配置，请从主机列表重新连接");
     return;
   }
-  await ws.openSession(host);
+  clearTerminalHandlers(id);
+  clearSessionCwd(id);
+  clearConnectLog(id);
+  await ws.openSession(host, session.cols || 120, session.rows || 32, id);
 }
 
 function sendToTerminal(command: string, execute: boolean) {
@@ -788,7 +793,7 @@ const statusText = computed(() => {
           @activate="ws.activate"
           @close="closeSession"
           @close-many="closeMany"
-          @retry="retryConnect"
+          @reconnect="reconnectSession"
           @pick="pickConnectionForPane"
         />
         <TransferPanel

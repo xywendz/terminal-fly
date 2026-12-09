@@ -389,8 +389,11 @@ export const useWorkspaceStore = defineStore("workspace", {
     /**
      * 打开连接：先创建"连接日志"占位标签页，让用户立刻有反馈；
      * SSH 建链完成后再替换为真实终端会话，失败则保留日志并标记错误。
+     *
+     * replaceId 不为空表示重连：新占位直接顶替原标签，保留它在分屏中的位置
+     * 与标签分组归属，而不是在旁边新开一个标签。
      */
-    async openSession(host: Host, cols = 120, rows = 32) {
+    async openSession(host: Host, cols = 120, rows = 32, replaceId = "") {
       const toast = useToastStore();
       const logId = `log_${Math.random().toString(36).slice(2, 10)}`;
       const placeholder: SessionInfo = {
@@ -408,7 +411,20 @@ export const useWorkspaceStore = defineStore("workspace", {
         transferring: false,
       };
       beginConnect(logId);
-      this.sessions.push(placeholder);
+      if (replaceId) {
+        // 重连：原位替换标签，分屏顺序、活动标签和分组归属都跟着迁移。
+        const idx = this.sessions.findIndex((s) => s.id === replaceId);
+        if (idx >= 0) this.sessions[idx] = placeholder;
+        else this.sessions.push(placeholder);
+        const groupId = this.sessionGroup[replaceId];
+        if (groupId) {
+          this.sessionGroup[logId] = groupId;
+          delete this.sessionGroup[replaceId];
+        }
+        usePanesStore().rebindSession(replaceId, logId);
+      } else {
+        this.sessions.push(placeholder);
+      }
       this.activeSessionId = logId;
       this.view = "terminal";
       // 先把占位页放进焦点分屏：连接日志要立刻可见，不用等建链完成。

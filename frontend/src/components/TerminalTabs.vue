@@ -26,7 +26,8 @@ const emit = defineEmits<{
   activate: [id: string];
   close: [id: string];
   closeMany: [ids: string[]];
-  retry: [hostId: string];
+  /** 重连断开的会话：传会话 ID，由上层原位替换标签。 */
+  reconnect: [sessionId: string];
   /** 新区域还没有会话，交给上层打开快速连接面板。 */
   pick: [leafId: string];
 }>();
@@ -386,6 +387,18 @@ function closeTab(id: string) {
   menu.value = null;
 }
 
+/** 只有断开或连接失败的标签才提供重连。 */
+function canReconnect(id: string) {
+  const status = ws.sessions.find((s) => s.id === id)?.status;
+  return status === "closed" || status === "error";
+}
+
+function reconnectTab(id: string) {
+  if (!canReconnect(id)) return;
+  emit("reconnect", id);
+  menu.value = null;
+}
+
 function moveTabTo(sessionId: string, groupId: string) {
   // 点当前所属分组不应把标签重新排到组尾，直接关掉菜单即可。
   if (groupOf(sessionId) !== groupId) ws.moveSessionToGroup(sessionId, groupId);
@@ -644,7 +657,7 @@ function onMenuKeydown(event: KeyboardEvent) {
           <ConnectLogPane
             v-if="isConnecting(session.id) || isFailed(session.id)"
             :session="session"
-            @retry="(hostId) => emit('retry', hostId)"
+            @retry="(sessionId) => emit('reconnect', sessionId)"
             @close="(id) => emit('close', id)"
           />
           <TerminalPane
@@ -868,6 +881,13 @@ function onMenuKeydown(event: KeyboardEvent) {
 
     <div v-if="menu" ref="menuEl" class="ctxmenu" :style="menuStyle" @click.stop>
       <template v-if="menu.kind === 'tab'">
+        <template v-if="canReconnect(menu.id)">
+          <button class="ctxmenu__item" @click="reconnectTab(menu.id)">
+            <Icon name="refresh" :size="13" />
+            <span class="ctxmenu__text">重连</span>
+          </button>
+          <div class="ctxmenu__sep" />
+        </template>
         <button class="ctxmenu__item" @click="closeTab(menu.id)">
           <Icon name="x" :size="13" />
           <span class="ctxmenu__text">关闭标签</span>
