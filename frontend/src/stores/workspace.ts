@@ -14,13 +14,9 @@ import {
   completeConnect,
   failConnect,
 } from "../runtime/connectLog";
+import { usePanesStore } from "./panes";
 import { useToastStore } from "./toast";
-import {
-  readStoredTabGroups,
-  storeTabGroups,
-  TAB_GROUP_COLORS,
-  type TabGroup,
-} from "../utils/tabGroupLayout";
+import { nextGroupName, TAB_GROUP_COLORS, type TabGroup } from "../utils/tabGroups";
 
 export type MainView = "terminal" | "favorites" | "history" | "transfer";
 
@@ -34,32 +30,29 @@ interface WorkspaceState {
   activeSessionId: string;
   view: MainView;
   hostFilter: string;
-  /** 标签分组定义；与主机分组（groups）互不相关。 */
+  /** 标签分组定义；与主机分组（groups）互不相关，只存内存。 */
   tabGroups: TabGroup[];
-  /** sessionId -> 标签分组 id；不存在即“未分组”。会话归属不持久化。 */
+  /** sessionId -> 标签分组 id；不存在即“未分组”。 */
   sessionGroup: Record<string, string>;
-  /** 已收起的标签分组 id。 */
+  /** 已收起的标签分组 id（纯展示状态，同样只存内存）。 */
   hiddenGroups: string[];
 }
 
 export const useWorkspaceStore = defineStore("workspace", {
-  state: (): WorkspaceState => {
-    const stored = readStoredTabGroups();
-    return {
-      ready: false,
-      info: null,
-      settings: null,
-      hosts: [],
-      groups: [],
-      sessions: [],
-      activeSessionId: "",
-      view: "terminal",
-      hostFilter: "",
-      tabGroups: stored.groups,
-      sessionGroup: {},
-      hiddenGroups: stored.hidden,
-    };
-  },
+  state: (): WorkspaceState => ({
+    ready: false,
+    info: null,
+    settings: null,
+    hosts: [],
+    groups: [],
+    sessions: [],
+    activeSessionId: "",
+    view: "terminal",
+    hostFilter: "",
+    tabGroups: [],
+    sessionGroup: {},
+    hiddenGroups: [],
+  }),
 
   getters: {
     preferences(state): Preferences | null {
@@ -210,19 +203,23 @@ export const useWorkspaceStore = defineStore("workspace", {
     },
 
     // ---------- 标签分组 ----------
-    createTabGroup(name: string, color = ""): TabGroup | null {
+    /**
+     * 新建标签分组。silent=true 用于"拖标签到标签上自动建组"，
+     * 那条路径由 groupTabs 自己给一条更具体的提示。
+     */
+    createTabGroup(name: string, color = "", silent = false): TabGroup | null {
       const clean = name.trim();
       const toast = useToastStore();
       if (!clean) {
-        toast.warning("分组名称不能为空");
+        if (!silent) toast.warning("分组名称不能为空");
         return null;
       }
       if (clean.length > 24) {
-        toast.warning("分组名称最多 24 个字符");
+        if (!silent) toast.warning("分组名称最多 24 个字符");
         return null;
       }
       if (this.tabGroups.some((g) => g.name.toLowerCase() === clean.toLowerCase())) {
-        toast.warning("分组名称已存在");
+        if (!silent) toast.warning("分组名称已存在");
         return null;
       }
       const group: TabGroup = {
@@ -231,8 +228,7 @@ export const useWorkspaceStore = defineStore("workspace", {
         color: color || TAB_GROUP_COLORS[this.tabGroups.length % TAB_GROUP_COLORS.length],
       };
       this.tabGroups.push(group);
-      storeTabGroups(this.tabGroups, this.hiddenGroups);
-      toast.success(`已创建分组「${clean}」`);
+      if (!silent) toast.success(`已创建分组「${clean}」`);
       return group;
     },
 
@@ -259,8 +255,6 @@ export const useWorkspaceStore = defineStore("workspace", {
       }
       group.name = clean;
       group.color = color || group.color;
-      storeTabGroups(this.tabGroups, this.hiddenGroups);
-      toast.success("分组已更新");
       return true;
     },
 
@@ -276,13 +270,18 @@ export const useWorkspaceStore = defineStore("workspace", {
       }
       this.tabGroups.splice(idx, 1);
       this.hiddenGroups = this.hiddenGroups.filter((item) => item !== id);
-      storeTabGroups(this.tabGroups, this.hiddenGroups);
       useToastStore().success(
         moved > 0 ? `分组已删除，${moved} 个标签已移回未分组` : "分组已删除",
       );
       return true;
     },
 
+    /**
+     * 收起 / 展开标签分组。
+     *
+     * 收起只是**不渲染**组内标签，会话仍留在原区域里——这样展开时布局、
+     * 标签顺序、分屏位置全都原样回来，不需要重新安排。
+     */
     toggleGroupHidden(id: string): void {
       const group = this.tabGroups.find((g) => g.id === id);
       if (!group) return;
@@ -295,48 +294,96 @@ export const useWorkspaceStore = defineStore("workspace", {
             (s) => !this.hiddenGroups.includes(this.sessionGroup[s.id] ?? ""),
           );
           this.activeSessionId = next?.id ?? "";
+          usePanesStore().followActive(this.activeSessionId);
           toast.info(
-            `已隐藏「${group.name}」${next ? `，已切换到「${next.title}」` : ""}`,
+            `已收起「${group.name}」${next ? `，已切换到「${next.title}」` : ""}`,
           );
         } else {
-          toast.info(`已隐藏「${group.name}」`);
+          toast.info(`已收起「${group.name}」`);
         }
       } else {
         this.hiddenGroups = this.hiddenGroups.filter((item) => item !== id);
       }
-      storeTabGroups(this.tabGroups, this.hiddenGroups);
     },
 
     /**
      * 移动标签到分组；groupId 传空串表示移回未分组。
-     * beforeId 指定插入到哪个标签之前，不传则追加到目标分组末尾。
+     * beforeId 指定插到哪个标签之前，不传则追加到目标分组末尾。
+     *
+     * 标签顺序由分屏 store 持有（每个区域一份），这里只负责"归属"，
+     * 排序交给 panes.moveTab。
      */
     moveSessionToGroup(sessionId: string, groupId: string, beforeId = ""): void {
-      const from = this.sessions.findIndex((s) => s.id === sessionId);
-      if (from < 0) return;
+      if (!this.sessions.some((s) => s.id === sessionId)) return;
       if (groupId && !this.tabGroups.some((g) => g.id === groupId)) return;
 
-      const groupOf = (id: string) => this.sessionGroup[id] ?? "";
       if (groupId) this.sessionGroup[sessionId] = groupId;
       else delete this.sessionGroup[sessionId];
 
-      const [session] = this.sessions.splice(from, 1);
-      let insertAt = beforeId ? this.sessions.findIndex((s) => s.id === beforeId) : -1;
-      if (insertAt < 0) {
-        let last = -1;
-        this.sessions.forEach((s, i) => {
-          if (groupOf(s.id) === groupId) last = i;
-        });
-        insertAt = last + 1;
+      const panes = usePanesStore();
+      const leafId = panes.regionOf(sessionId) || panes.focusedLeaf?.id || "";
+      if (leafId) {
+        if (beforeId) {
+          panes.moveTab(sessionId, leafId, beforeId);
+        } else {
+          // 追加到分组末尾：插到组内最后一个标签之后（组后面若是未分组标签，
+          // 插在它前面即可，效果一样且不会跨组）。
+          const siblings = panes
+            .tabsOf(leafId)
+            .filter((id) => id !== sessionId && (this.sessionGroup[id] ?? "") === groupId);
+          const last = siblings[siblings.length - 1] ?? "";
+          const all = panes.tabsOf(leafId);
+          const at = last ? all.indexOf(last) : -1;
+          panes.moveTab(sessionId, leafId, at >= 0 ? (all[at + 1] ?? "") : "");
+        }
       }
-      this.sessions.splice(insertAt, 0, session);
 
       // 拖入收起态分组时自动展开，让用户看到结果。
       if (groupId && this.hiddenGroups.includes(groupId)) {
         this.hiddenGroups = this.hiddenGroups.filter((item) => item !== groupId);
-        storeTabGroups(this.tabGroups, this.hiddenGroups);
         useToastStore().info("已移入分组并展开");
       }
+    },
+
+    /**
+     * 把标签拖到另一个标签"身上"：并入目标所在分组。
+     * 目标还没分组就现场建一个，把两者一起放进去——这就是
+     * "拖标签到标签上自动成组"。
+     */
+    groupTabs(sessionId: string, targetId: string): boolean {
+      if (!sessionId || !targetId || sessionId === targetId) return false;
+      const panes = usePanesStore();
+      const targetLeaf = panes.regionOf(targetId);
+      if (!targetLeaf) return false;
+
+      let groupId = this.sessionGroup[targetId] ?? "";
+      let created = false;
+      if (!groupId) {
+        const group = this.createTabGroup(
+          nextGroupName(this.tabGroups.map((g) => g.name)),
+          "",
+          true,
+        );
+        if (!group) return false;
+        groupId = group.id;
+        this.sessionGroup[targetId] = groupId;
+        created = true;
+      }
+
+      const already = this.sessionGroup[sessionId] === groupId;
+      this.sessionGroup[sessionId] = groupId;
+      // 排在目标标签前面，两者挨着，分组看起来才成立。
+      panes.moveTab(sessionId, targetLeaf, targetId);
+
+      const group = this.tabGroups.find((g) => g.id === groupId);
+      if (created) {
+        useToastStore().success(
+          `已创建分组「${group?.name ?? ""}」，双击组名可重命名`,
+        );
+      } else if (!already) {
+        useToastStore().info(`已移入「${group?.name ?? "分组"}」`);
+      }
+      return true;
     },
 
     /**
@@ -364,6 +411,8 @@ export const useWorkspaceStore = defineStore("workspace", {
       this.sessions.push(placeholder);
       this.activeSessionId = logId;
       this.view = "terminal";
+      // 先把占位页放进焦点分屏：连接日志要立刻可见，不用等建链完成。
+      usePanesStore().followActive(logId);
       void this.refreshHosts();
 
       try {
@@ -384,6 +433,9 @@ export const useWorkspaceStore = defineStore("workspace", {
         if (idx >= 0) this.sessions[idx] = info;
         else this.sessions.push(info);
         this.activeSessionId = info.id;
+        // 分屏里绑的可能是占位页的 log_id，换成真实会话 ID 后布局才不会丢。
+        usePanesStore().rebindSession(logId, info.id);
+        usePanesStore().followActive(info.id);
         completeConnect(logId, info.id);
         return info;
       } catch (err) {
@@ -416,9 +468,13 @@ export const useWorkspaceStore = defineStore("workspace", {
       if (idx < 0) return;
       this.sessions.splice(idx, 1);
       delete this.sessionGroup[id];
+      // 分屏布局里也要摘掉，父节点由兄弟顶替，不留下空洞。
+      usePanesStore().detach(id);
       if (this.activeSessionId === id) {
         const next = this.sessions[Math.min(idx, this.sessions.length - 1)];
         this.activeSessionId = next?.id ?? "";
+        // 关掉的正好是焦点会话：让分屏跟着切到邻居，避免焦点与可见内容脱节。
+        usePanesStore().followActive(this.activeSessionId);
       }
     },
 
@@ -435,6 +491,8 @@ export const useWorkspaceStore = defineStore("workspace", {
     activate(id: string) {
       this.activeSessionId = id;
       this.view = "terminal";
+      // 会话已在某个分屏里就聚焦它；否则放进当前焦点分屏。
+      usePanesStore().followActive(id);
     },
 
     async savePreferences(prefs: Preferences) {

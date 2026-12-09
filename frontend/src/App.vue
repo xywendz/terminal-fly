@@ -31,6 +31,7 @@ import { appendConnectLog, clearConnectLog } from "./runtime/connectLog";
 import { clearSessionCwd } from "./runtime/sessionCwd";
 import { clearTerminalHandlers, dispatchTerminalData } from "./runtime/terminalBus";
 import { confirmAction } from "./stores/confirm";
+import { usePanesStore } from "./stores/panes";
 import { useToastStore } from "./stores/toast";
 import { useWorkspaceStore } from "./stores/workspace";
 import { formatRelative } from "./utils/format";
@@ -52,8 +53,11 @@ import {
 
 const ws = useWorkspaceStore();
 const toast = useToastStore();
+const panes = usePanesStore();
 
 const tabs = ref<InstanceType<typeof TerminalTabs> | null>(null);
+/** 空分屏等待绑定的叶子；连接成功后会话会落进这个分屏。 */
+const pendingLeaf = ref("");
 
 // ---------- 侧边栏布局（折叠 + 调宽） ----------
 const sidebarCollapsed = ref(readStoredCollapsed());
@@ -453,7 +457,30 @@ function openEditHost(host: Host) {
 }
 
 async function connect(host: Host) {
+  // 空分屏点了"选择连接"：先把焦点挪过去，连接完成后由"跟随焦点"逻辑自动绑定。
+  const leaf = pendingLeaf.value;
+  pendingLeaf.value = "";
+  if (leaf) panes.focus(leaf);
   await ws.openSession(host);
+}
+
+/** 分屏里的空面板请求连接：复用快速连接面板，选中的主机落进该分屏。 */
+function pickConnectionForPane(leafId: string) {
+  panes.focus(leafId);
+  pendingLeaf.value = leafId;
+  paletteQuery.value = "";
+  paletteIndex.value = 0;
+  paletteOpen.value = true;
+}
+
+function closePalette() {
+  paletteOpen.value = false;
+  pendingLeaf.value = "";
+}
+
+function pickPaletteHost(host: Host) {
+  paletteOpen.value = false;
+  void connect(host);
 }
 
 async function removeHost(host: Host) {
@@ -550,8 +577,27 @@ function sendToTerminal(command: string, execute: boolean) {
 
 // ---------- 快捷键与命令面板 ----------
 function onGlobalKeydown(event: KeyboardEvent) {
+  // 分屏：Alt+Shift+→/↓ 切分当前分屏，Alt+Shift+W 关掉当前分屏（会话保留）。
+  if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      tabs.value?.splitRight();
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      tabs.value?.splitDown();
+      return;
+    }
+    if (event.key.toLowerCase() === "w") {
+      event.preventDefault();
+      tabs.value?.closeActivePane();
+      return;
+    }
+  }
+
   // Alt+F / Alt+H 与 db-fly 一致：切换右侧收藏 / 历史面板；Alt+M 打开批量执行。
-  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
     const key = event.key.toLowerCase();
     if (key === "f") {
       event.preventDefault();
@@ -725,6 +771,7 @@ const statusText = computed(() => {
           @close-many="closeMany"
           @create="openNewHost"
           @retry="retryConnect"
+          @pick="pickConnectionForPane"
         />
         <TransferPanel
           v-if="ws.view === 'transfer'"
@@ -817,6 +864,18 @@ const statusText = computed(() => {
         <Icon name="shield" :size="12" />
         {{ ws.settings?.cipher_name ?? "—" }}
       </span>
+      <template v-if="ws.activeSessionId">
+        <span class="statusbar__sep" />
+        <button class="statusbar__btn" title="向右分屏 (Alt+Shift+→)" @click="tabs?.splitRight()">
+          <Icon name="split-right" :size="12" />
+        </button>
+        <button class="statusbar__btn" title="向下分屏 (Alt+Shift+↓)" @click="tabs?.splitDown()">
+          <Icon name="split-down" :size="12" />
+        </button>
+        <span v-if="panes.multi" class="statusbar__item faint" title="当前分屏数">
+          {{ panes.leafCount }} 分屏
+        </span>
+      </template>
       <button
         class="statusbar__btn"
         :class="{ 'statusbar__btn--active': bottomTransferOpen || ws.view === 'transfer' }"
@@ -864,9 +923,13 @@ const statusText = computed(() => {
     <Modal
       :open="paletteOpen"
       title="快速连接"
-      subtitle="输入主机名、地址或分组，回车连接"
+      :subtitle="
+        pendingLeaf
+          ? '连接会打开在当前分屏中；输入主机名或地址回车'
+          : '输入主机名、地址或分组，回车连接'
+      "
       width="520px"
-      @close="paletteOpen = false"
+      @close="closePalette"
     >
       <input
         v-model="paletteQuery"
@@ -882,7 +945,7 @@ const statusText = computed(() => {
           :key="host.id"
           class="palette__item"
           :class="{ 'palette__item--active': index === paletteIndex }"
-          @click="paletteOpen = false; connect(host)"
+          @click="pickPaletteHost(host)"
           @mouseenter="paletteIndex = index"
         >
           <span class="palette__dot" :style="{ background: host.color || 'var(--text-faint)' }" />
@@ -1176,6 +1239,13 @@ const statusText = computed(() => {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+}
+
+.statusbar__sep {
+  width: 1px;
+  height: 12px;
+  flex-shrink: 0;
+  background: var(--border);
 }
 
 .spacer {

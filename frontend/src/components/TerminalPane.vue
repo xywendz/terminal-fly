@@ -247,7 +247,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="pane" :class="{ 'pane--hidden': !props.active }">
+  <!-- 可见性由外层分屏槽位控制：分屏只改槽位坐标，这里始终保留实例。 -->
+  <div class="pane">
     <div ref="host" class="pane__terminal" />
     <div v-if="disconnected" class="pane__overlay">
       <div class="pane__overlay-card">
@@ -266,12 +267,6 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   background: #0d1117;
-}
-
-.pane--hidden {
-  visibility: hidden;
-  pointer-events: none;
-  z-index: 0;
 }
 
 .pane__terminal {

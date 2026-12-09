@@ -8,8 +8,10 @@ const props = withDefaults(
     subtitle?: string;
     width?: string;
     closeOnBackdrop?: boolean;
+    /** 追加到 .modal__body 的类名，用于去掉默认内边距/滚动（例如设置页的分栏布局）。 */
+    bodyClass?: string;
   }>(),
-  { title: "", subtitle: "", width: "560px", closeOnBackdrop: true },
+  { title: "", subtitle: "", width: "560px", closeOnBackdrop: true, bodyClass: "" },
 );
 
 const emit = defineEmits<{ close: [] }>();
@@ -55,7 +57,7 @@ onBeforeUnmount(() => {
               </svg>
             </button>
           </header>
-          <div class="modal__body">
+          <div class="modal__body" :class="props.bodyClass">
             <slot />
           </div>
           <footer v-if="$slots.footer" class="modal__foot">
