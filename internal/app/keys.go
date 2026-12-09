@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/xywendz/terminal-fly/internal/domain"
@@ -121,19 +122,35 @@ func (a *App) RenameKey(id, name string) (domain.KeyMeta, error) {
 	return domain.KeyMeta{}, domain.Errorf(domain.CodeNotFound, "密钥不存在: %s", id)
 }
 
-// DeleteKey 删除密钥；仍被主机引用时拒绝，避免把主机配置变成"坏配置"。
-func (a *App) DeleteKey(id string) error {
+// KeyHosts 返回引用指定密钥的主机名称，用于删除前提示影响范围。
+func (a *App) KeyHosts(id string) ([]string, error) {
+	hosts, err := a.hosts.Load()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0)
+	for _, h := range hosts {
+		if h.KeyID == id {
+			names = append(names, h.Name)
+		}
+	}
+	return names, nil
+}
+
+// DeleteKey 删除密钥。force 为 true 时允许强制删除：会同时清除主机上的密钥引用，
+// 避免留下指向不存在密钥的"坏配置"；主机认证方式保持不变，用户需重新选择密钥。
+func (a *App) DeleteKey(id string, force bool) error {
 	hosts, err := a.hosts.Load()
 	if err != nil {
 		return err
 	}
-	var used []string
+	used := make([]string, 0)
 	for _, h := range hosts {
 		if h.KeyID == id {
 			used = append(used, h.Name)
 		}
 	}
-	if len(used) > 0 {
+	if len(used) > 0 && !force {
 		return domain.Errorf(domain.CodeConflict,
 			"该密钥仍被以下主机使用，请先修改主机认证方式：%s", strings.Join(used, "、"))
 	}
@@ -157,6 +174,19 @@ func (a *App) DeleteKey(id string) error {
 	}
 	if err := a.cred.DeletePrefix(credential.KeyPrivatePrefix + id + "/"); err != nil {
 		return domain.NewError(domain.CodeInternal, "清理密钥凭证失败", err)
+	}
+	if force && len(used) > 0 {
+		for i := range hosts {
+			if hosts[i].KeyID == id {
+				hosts[i].KeyID = ""
+				// 更新时间戳，保证这次解绑能通过同步传播到其他设备。
+				hosts[i].UpdatedAt = now()
+			}
+		}
+		if err := a.hosts.Save(hosts); err != nil {
+			return domain.NewError(domain.CodeInternal, "清除主机密钥引用失败", err)
+		}
+		a.notify("warning", fmt.Sprintf("密钥已删除，%d 台主机的密钥引用已清除，请重新配置认证", len(used)))
 	}
 	return nil
 }

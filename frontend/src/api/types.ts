@@ -286,6 +286,12 @@ export interface SyncStatus {
   last_success_at?: string;
   last_error?: string;
   gist_id?: string;
+  /** 是否把主机密码 / 私钥与 passphrase 加密后同步 */
+  sync_passwords: boolean;
+  sync_keys: boolean;
+  has_sync_password: boolean;
+  /** 远端含加密凭证但本机口令缺失或不正确 */
+  secrets_locked: boolean;
 }
 
 /** 设备码授权过程中展示给用户的公开信息。 */

@@ -169,3 +169,27 @@ func TestMergeSyncPrunesOldTombstones(t *testing.T) {
 		t.Fatalf("超过 90 天的 tombstone 应清除: %+v", got.Tombstones)
 	}
 }
+
+func TestMergeSecretsPrefersNewerAndKeepsDeletions(t *testing.T) {
+	local := EmptySyncSecrets()
+	local.Hosts["h1"] = SyncSecretHost{Password: SyncSecretValue{Value: "old", UpdatedAt: syncT1}}
+	local.Hosts["h2"] = SyncSecretHost{Password: SyncSecretValue{Value: "", UpdatedAt: syncT2}}
+	remote := EmptySyncSecrets()
+	remote.Hosts["h1"] = SyncSecretHost{Password: SyncSecretValue{Value: "new", UpdatedAt: syncT2}}
+	remote.Hosts["h2"] = SyncSecretHost{Password: SyncSecretValue{Value: "revived", UpdatedAt: syncT1}}
+
+	got := MergeSecrets(local, remote, syncT3)
+	if got.Hosts["h1"].Password.Value != "new" {
+		t.Fatalf("较新的凭证应胜出: %+v", got.Hosts["h1"])
+	}
+	if got.Hosts["h2"].Password.Value != "" {
+		t.Fatalf("较新的清除标记应胜出: %+v", got.Hosts["h2"])
+	}
+
+	// 时间相同时非空值优先，避免误删。
+	local.Hosts["h3"] = SyncSecretHost{Password: SyncSecretValue{Value: "keep", UpdatedAt: syncT1}}
+	remote.Hosts["h3"] = SyncSecretHost{Password: SyncSecretValue{UpdatedAt: syncT1}}
+	if got = MergeSecrets(local, remote, syncT3); got.Hosts["h3"].Password.Value != "keep" {
+		t.Fatalf("同时间的清除标记不应覆盖已有凭证: %+v", got.Hosts["h3"])
+	}
+}

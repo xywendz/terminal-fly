@@ -27,5 +27,15 @@ func (b *Bridge) SyncNow() error { return fail(b.app.SyncNow()) }
 // SyncSetGistID 手动指定已有同步 Gist，用于第二台设备自动发现失败时兜底。
 func (b *Bridge) SyncSetGistID(id string) error { return fail(b.app.SyncSetGistID(id)) }
 
+// SyncSetPassword 设置/更新同步口令，用于加密上传的密码与私钥。
+func (b *Bridge) SyncSetPassword(password string) error {
+	return fail(b.app.SyncSetPassword(password))
+}
+
+// SyncSetOptions 控制是否同步主机密码与密钥凭证。
+func (b *Bridge) SyncSetOptions(syncPasswords, syncKeys bool) error {
+	return fail(b.app.SyncSetOptions(syncPasswords, syncKeys))
+}
+
 // SyncNotifyActive 由前端在窗口获得焦点时调用，触发一次静默同步检查。
 func (b *Bridge) SyncNotifyActive() { b.app.SyncNotifyActive() }

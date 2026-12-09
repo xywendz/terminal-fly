@@ -21,6 +21,13 @@ import (
 const (
 	// oauthTokenKey 是 GitHub access token 在加密凭证库中的键。
 	oauthTokenKey = "oauth/github/access_token"
+	// syncPasswordKey 是同步口令在本机加密凭证库中的键。它不随 Gist 上传。
+	syncPasswordKey = "sync/passphrase"
+
+	oauthRefreshTokenKey = "oauth/github/refresh_token"
+	oauthTokenExpiresKey = "oauth/github/access_token_expires_at"
+	// tokenRefreshSkew 是在到期前提前刷新的余量，避免请求途中刚好过期。
+	tokenRefreshSkew = 2 * time.Minute
 
 	syncPollInterval = 30 * time.Second
 	syncInitialDelay = 3 * time.Second
@@ -34,6 +41,12 @@ type SyncStatus struct {
 	LastSuccessAt time.Time `json:"last_success_at,omitzero"`
 	LastError     string    `json:"last_error,omitempty"`
 	GistID        string    `json:"gist_id,omitempty"`
+
+	SyncPasswords   bool `json:"sync_passwords"`
+	SyncKeys        bool `json:"sync_keys"`
+	HasSyncPassword bool `json:"has_sync_password"`
+	// SecretsLocked 表示远端含加密凭证，但本机口令缺失或不正确。
+	SecretsLocked bool `json:"secrets_locked"`
 }
 
 // LoginSession 是设备码登录过程中展示给用户的公开信息。
@@ -81,6 +94,12 @@ type SyncManager struct {
 	trigger chan struct{}
 	ctx     context.Context
 	cancel  context.CancelFunc
+
+	// 凭证明文/密文缓存：明文没变时复用同一个密文，避免随机 nonce 让
+	// 每次同步都误判为"本地有改动"。均由 mu 保护。
+	secretsPlain    domain.SyncSecrets
+	secretsBlob     string
+	secretsBlobHash string
 }
 
 func newSyncManager(a *App) *SyncManager {
@@ -92,7 +111,7 @@ func newSyncManager(a *App) *SyncManager {
 	if state.DeviceID == "" {
 		state.DeviceID = "dev_" + fmt.Sprintf("%x", sha256.Sum256([]byte(now().Format(time.RFC3339Nano))))[:12]
 	}
-	return &SyncManager{
+	m := &SyncManager{
 		a:       a,
 		oauth:   &gh.OAuthClient{},
 		gists:   &gh.GistClient{},
@@ -100,6 +119,11 @@ func newSyncManager(a *App) *SyncManager {
 		state:   state,
 		trigger: make(chan struct{}, 1),
 	}
+	// Gist 请求拿到 401 时自动轮换 token 并重试一次；刷新失败会清理本机授权。
+	m.gists.RefreshToken = func(ctx context.Context) (string, error) {
+		return m.refreshAccessToken(ctx)
+	}
+	return m
 }
 
 // ---------- 对外状态与操作 ----------
@@ -116,6 +140,12 @@ func (a *App) SyncNow() error                       { return a.sync.SyncNow() }
 func (a *App) SyncSetGistID(id string) error {
 	return a.sync.SetGistID(id)
 }
+func (a *App) SyncSetPassword(password string) error {
+	return a.sync.SetPassword(password)
+}
+func (a *App) SyncSetOptions(syncPasswords, syncKeys bool) error {
+	return a.sync.SetOptions(syncPasswords, syncKeys)
+}
 func (a *App) SyncNotifyActive() { a.sync.NotifyActive() }
 
 func (m *SyncManager) Status() SyncStatus {
@@ -126,12 +156,16 @@ func (m *SyncManager) Status() SyncStatus {
 
 func (m *SyncManager) statusLocked() SyncStatus {
 	s := SyncStatus{
-		LoggedIn:      strings.TrimSpace(m.state.Login) != "" || m.hasToken(),
-		Login:         m.state.Login,
-		State:         "idle",
-		LastSuccessAt: m.state.LastSuccessAt,
-		LastError:     m.state.LastError,
-		GistID:        m.state.GistID,
+		LoggedIn:        strings.TrimSpace(m.state.Login) != "" || m.hasToken(),
+		Login:           m.state.Login,
+		State:           "idle",
+		LastSuccessAt:   m.state.LastSuccessAt,
+		LastError:       m.state.LastError,
+		GistID:          m.state.GistID,
+		SyncPasswords:   m.state.SyncPasswords,
+		SyncKeys:        m.state.SyncKeys,
+		HasSyncPassword: m.hasSyncPassword(),
+		SecretsLocked:   m.state.SecretsLocked,
 	}
 	if m.login != nil {
 		s.State = "login"
@@ -155,7 +189,139 @@ func (m *SyncManager) token() (string, error) {
 	if err != nil || strings.TrimSpace(token) == "" {
 		return "", domain.NewError(domain.CodeAuth, "尚未登录 GitHub", nil)
 	}
+	// 会过期的 token 在到期前主动轮换；刷新失败时保留旧 token，让 API 请求
+	// 再试一次，真正的失效会由 Gist 客户端的 401 重试路径处理。
+	if expiry := m.tokenExpiry(); !expiry.IsZero() && now().After(expiry.Add(-tokenRefreshSkew)) {
+		if refreshed, refreshErr := m.refreshAccessToken(m.background()); refreshErr == nil {
+			return refreshed, nil
+		}
+	}
 	return token, nil
+}
+
+func (m *SyncManager) tokenExpiry() time.Time {
+	raw, err := m.a.cred.Get(oauthTokenExpiresKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
+// saveTokenResponse 保存 access token、refresh token 与到期时间。
+// refresh token 每次使用后立即失效，因此轮换后必须覆盖旧值。
+func (m *SyncManager) saveTokenResponse(resp gh.TokenResponse) error {
+	if strings.TrimSpace(resp.AccessToken) == "" {
+		return errors.New("GitHub 未返回 access token")
+	}
+	if err := m.a.cred.Put(oauthTokenKey, resp.AccessToken); err != nil {
+		return domain.NewError(domain.CodeInternal, "保存 GitHub token 失败", err)
+	}
+	if resp.RefreshToken != "" {
+		if err := m.a.cred.Put(oauthRefreshTokenKey, resp.RefreshToken); err != nil {
+			return domain.NewError(domain.CodeInternal, "保存 GitHub refresh token 失败", err)
+		}
+	}
+	if resp.ExpiresIn > 0 {
+		expiry := now().Add(time.Duration(resp.ExpiresIn) * time.Second).Format(time.RFC3339Nano)
+		if err := m.a.cred.Put(oauthTokenExpiresKey, expiry); err != nil {
+			return domain.NewError(domain.CodeInternal, "保存 GitHub token 有效期失败", err)
+		}
+	} else {
+		// 长期 token 没有有效期，清掉旧值避免下次误判为即将过期。
+		_ = m.a.cred.Delete(oauthTokenExpiresKey)
+	}
+	return nil
+}
+
+// refreshAccessToken 用本机 refresh token 换取新 token。
+func (m *SyncManager) refreshAccessToken(ctx context.Context) (string, error) {
+	refreshToken, err := m.a.cred.Get(oauthRefreshTokenKey)
+	if err != nil || strings.TrimSpace(refreshToken) == "" {
+		return "", domain.NewError(domain.CodeAuth, "GitHub 授权已过期，请重新登录", nil)
+	}
+	resp, err := m.oauth.Refresh(ctx, refreshToken)
+	if err != nil {
+		if errors.Is(err, gh.ErrBadRefreshToken) {
+			m.clearExpiredAuth()
+		}
+		return "", domain.NewError(domain.CodeAuth, "刷新 GitHub 授权失败："+err.Error(), err)
+	}
+	if err := m.saveTokenResponse(resp); err != nil {
+		return "", err
+	}
+	return resp.AccessToken, nil
+}
+
+// clearExpiredAuth 在 refresh token 失效后清理本机授权，界面回到未登录状态。
+func (m *SyncManager) clearExpiredAuth() {
+	_ = m.a.cred.Delete(oauthTokenKey)
+	_ = m.a.cred.Delete(oauthRefreshTokenKey)
+	_ = m.a.cred.Delete(oauthTokenExpiresKey)
+	m.mu.Lock()
+	m.state.Login = ""
+	m.state.LastError = "GitHub 授权已过期，请重新登录"
+	m.saveStateLocked()
+	m.emitLocked()
+	m.mu.Unlock()
+}
+
+func (m *SyncManager) hasRefreshToken() bool {
+	rt, err := m.a.cred.Get(oauthRefreshTokenKey)
+	return err == nil && strings.TrimSpace(rt) != ""
+}
+
+func (m *SyncManager) hasSyncPassword() bool {
+	pw, err := m.a.cred.Get(syncPasswordKey)
+	return err == nil && strings.TrimSpace(pw) != ""
+}
+
+func (m *SyncManager) syncPassword() (string, error) {
+	pw, err := m.a.cred.Get(syncPasswordKey)
+	if err != nil || strings.TrimSpace(pw) == "" {
+		return "", domain.NewError(domain.CodeAuth, "尚未设置同步口令", nil)
+	}
+	return pw, nil
+}
+
+// SetPassword 设置或更新同步口令。更新后下次同步会用新口令重新加密凭证，
+// 其他设备需要同步输入新口令才能继续解密。
+func (m *SyncManager) SetPassword(password string) error {
+	if strings.TrimSpace(password) == "" {
+		return domain.NewError(domain.CodeInvalid, "同步口令不能为空", nil)
+	}
+	if err := m.a.cred.Put(syncPasswordKey, password); err != nil {
+		return domain.NewError(domain.CodeInternal, "保存同步口令失败", err)
+	}
+	m.mu.Lock()
+	m.secretsBlob = ""
+	m.secretsBlobHash = ""
+	m.state.SecretsLocked = false
+	m.saveStateLocked()
+	m.emitLocked()
+	m.mu.Unlock()
+	m.NotifyActive()
+	return nil
+}
+
+// SetOptions 控制本机是否把主机密码、密钥凭证纳入同步。
+func (m *SyncManager) SetOptions(syncPasswords, syncKeys bool) error {
+	if (syncPasswords || syncKeys) && !m.hasSyncPassword() {
+		return domain.NewError(domain.CodeInvalid, "请先设置同步口令，再开启凭证同步", nil)
+	}
+	m.mu.Lock()
+	m.state.SyncPasswords = syncPasswords
+	m.state.SyncKeys = syncKeys
+	m.secretsBlob = ""
+	m.secretsBlobHash = ""
+	m.saveStateLocked()
+	m.emitLocked()
+	m.mu.Unlock()
+	m.NotifyActive()
+	return nil
 }
 
 func (m *SyncManager) emitLocked() {
@@ -226,6 +392,11 @@ func (m *SyncManager) LoginPoll() (LoginSession, error) {
 	m.mu.Lock()
 	if m.login == nil {
 		m.mu.Unlock()
+		// 授权已在某一次轮询里完成，但那次响应可能没送到前端（对话框关闭、
+		// Wails 调用超时等）。此时本机已有 token，幂等返回 success 让界面自愈。
+		if m.hasToken() {
+			return LoginSession{Status: "success"}, nil
+		}
 		return LoginSession{}, domain.NewError(domain.CodeNotFound, "没有进行中的 GitHub 授权", nil)
 	}
 	if m.login.status != "pending" {
@@ -250,20 +421,20 @@ func (m *SyncManager) LoginPoll() (LoginSession, error) {
 	deviceCode := m.login.deviceCode
 	m.mu.Unlock()
 
-	token, err := m.oauth.Exchange(m.background(), deviceCode)
+	tokens, err := m.oauth.ExchangeToken(m.background(), deviceCode)
 	switch {
 	case err == nil:
-		login, nameErr := m.oauth.Login(m.background(), token)
+		login, nameErr := m.oauth.Login(m.background(), tokens.AccessToken)
 		if nameErr != nil {
 			login = ""
 		}
-		if putErr := m.a.cred.Put(oauthTokenKey, token); putErr != nil {
+		if saveErr := m.saveTokenResponse(tokens); saveErr != nil {
 			m.mu.Lock()
-			m.state.LastError = "保存 GitHub token 失败: " + putErr.Error()
+			m.state.LastError = saveErr.Error()
 			m.saveStateLocked()
 			m.emitLocked()
 			m.mu.Unlock()
-			return LoginSession{}, domain.NewError(domain.CodeInternal, "保存 GitHub token 失败", putErr)
+			return LoginSession{}, saveErr
 		}
 		m.mu.Lock()
 		m.state.Login = login
@@ -331,6 +502,8 @@ func (m *SyncManager) Logout() error {
 	if err := m.a.cred.Delete(oauthTokenKey); err != nil {
 		return domain.NewError(domain.CodeInternal, "清除 GitHub token 失败", err)
 	}
+	_ = m.a.cred.Delete(oauthRefreshTokenKey)
+	_ = m.a.cred.Delete(oauthTokenExpiresKey)
 	m.mu.Lock()
 	m.state.Login = ""
 	m.state.GistID = ""
@@ -339,6 +512,9 @@ func (m *SyncManager) Logout() error {
 	m.state.LastSuccessAt = time.Time{}
 	m.state.LastError = ""
 	m.state.FailedCount = 0
+	m.state.SecretsLocked = false
+	m.secretsBlob = ""
+	m.secretsBlobHash = ""
 	m.saveStateLocked()
 	m.login = nil
 	m.emitLocked()
@@ -477,6 +653,14 @@ func (m *SyncManager) tick(ctx context.Context) error {
 	if err != nil {
 		return m.fail(err)
 	}
+	localPlain, err := m.buildSecrets()
+	if err != nil {
+		m.markSecretsLocked(err)
+	} else if blob, sealErr := m.sealedSecrets(localPlain); sealErr != nil {
+		m.markSecretsLocked(sealErr)
+	} else {
+		local.Secrets = blob
+	}
 	localHash := dataHash(local)
 
 	// 首次同步：发现或创建私有 Gist。
@@ -502,6 +686,11 @@ func (m *SyncManager) tick(ctx context.Context) error {
 		m.mu.Unlock()
 	}
 
+	// token 可能在上一步之后被轮换，重新取一次避免把旧值带给后续请求。
+	token, err = m.token()
+	if err != nil {
+		return m.fail(err)
+	}
 	remoteGist, err := m.gists.Get(ctx, token, gistID)
 	if err != nil {
 		return m.fail(err)
@@ -527,7 +716,10 @@ func (m *SyncManager) tick(ctx context.Context) error {
 	}
 	base = domain.SanitizeForSync(base)
 
-	merged := domain.MergeSync(base, local, remote, now())
+	merged, mergedPlain, err := m.mergePayload(base, local, remote, localPlain)
+	if err != nil {
+		return m.fail(err)
+	}
 	if localChanged || remoteChanged {
 		// 只有远端真的带来了变化才通知界面刷新；纯本地改动不需要打扰用户。
 		if err := m.apply(merged, remoteChanged); err != nil {
@@ -537,6 +729,10 @@ func (m *SyncManager) tick(ctx context.Context) error {
 	merged.DeviceID = m.deviceID()
 	merged.UpdatedAt = now()
 
+	token, err = m.token()
+	if err != nil {
+		return m.fail(err)
+	}
 	pushed, err := m.gists.Update(ctx, token, gistID, remoteGist.ETag, encodePayload(merged))
 	if errors.Is(err, gh.ErrGistConflict) {
 		// 另一台设备刚写过：重读 → 重新合并 → 再校验更新，最多一次。
@@ -552,12 +748,20 @@ func (m *SyncManager) tick(ctx context.Context) error {
 		if snapErr != nil {
 			return m.fail(snapErr)
 		}
-		merged = domain.MergeSync(base, local2, remote2, now())
+		local2.Secrets = merged.Secrets
+		merged, mergedPlain, err = m.mergePayload(base, local2, remote2, mergedPlain)
+		if err != nil {
+			return m.fail(err)
+		}
 		if err := m.apply(merged, true); err != nil {
 			return m.fail(err)
 		}
 		merged.DeviceID = m.deviceID()
 		merged.UpdatedAt = now()
+		token, err = m.token()
+		if err != nil {
+			return m.fail(err)
+		}
 		pushed, err = m.gists.Update(ctx, token, gistID, latest.ETag, encodePayload(merged))
 	}
 	if err != nil {
@@ -569,12 +773,17 @@ func (m *SyncManager) tick(ctx context.Context) error {
 	if err != nil {
 		return m.fail(err)
 	}
+	// 用实际推上去的密文算哈希，避免随机 nonce 造成的哈希漂移。
+	finalSnapshot.Secrets = merged.Secrets
 	m.mu.Lock()
 	m.state.LastSuccessAt = now()
 	m.state.LastETag = pushed.ETag
 	m.state.BaseHash = dataHash(finalSnapshot)
 	m.state.FailedCount = 0
 	m.state.LastError = ""
+	if m.state.SecretsLocked {
+		m.state.LastError = "远端包含加密凭证，请设置正确的同步口令后再试"
+	}
 	m.saveStateLocked()
 	m.emitLocked()
 	m.mu.Unlock()
@@ -585,6 +794,14 @@ func (m *SyncManager) tick(ctx context.Context) error {
 }
 
 func (m *SyncManager) fail(err error) error {
+	if errors.Is(err, gh.ErrUnauthorized) {
+		// 老版本只存了 access token，没有 refresh token：无法自动续期，
+		// 直接回到未登录状态，用户点一次登录即可恢复。
+		if !m.hasRefreshToken() {
+			m.clearExpiredAuth()
+		}
+		err = domain.NewError(domain.CodeAuth, "GitHub 授权已过期，请重新登录", err)
+	}
 	m.mu.Lock()
 	m.state.FailedCount++
 	m.state.LastError = err.Error()

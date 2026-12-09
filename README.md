@@ -66,7 +66,7 @@
 - **命令收藏夹** —— 多级目录分类，点击可“插入不执行”或“直接执行”，并记录使用次数
 - **批量执行** —— 勾选多个会话，把一组命令并行或串行下发，可设间隔、可中途停止
 - **快速连接** —— `Ctrl + K` 唤起面板，输入主机名或地址回车即连
-- **GitHub 同步** —— 设备码登录，私有 Gist 后台静默同步连接与收藏，状态栏显示最后成功时间
+- **GitHub 同步** —— 设备码登录，私有 Gist 后台静默同步连接与收藏；可选把密码 / 私钥用同步口令加密后一起同步，状态栏显示最后成功时间
 
 **传输**
 
@@ -178,8 +178,9 @@ wails3 dev
 
 - **生成** —— ED25519（推荐）/ RSA 2048 / RSA 4096 / ECDSA P-256，可设 passphrase
 - **导入** —— 粘贴或从文件读取 OpenSSH / PEM 私钥
+- **重命名** —— 弹窗修改名称，避免浏览器原生 prompt
 - **导出** —— 复制公钥到剪贴板；查看私钥明文需二次确认
-- **删除** —— 仍被主机引用的密钥不允许删除
+- **删除** —— 默认拦截仍被主机引用的密钥；二次确认后可强制删除，并自动清除这些主机的密钥引用（需重新配置认证方式）
 
 把公钥追加到远端 `~/.ssh/authorized_keys` 也可以用：
 
@@ -272,7 +273,9 @@ rz                      # 上传到远端（弹系统文件选择框）
 | `credential.salt` | 非 Windows 的 KDF 盐值（**需与 secrets.json 一起备份**） |
 | `credential.key` | 非 Windows 实际生效的 AES 密钥，0600（**需与 secrets.json 一起备份**） |
 | `sync_state.json` | GitHub 同步状态：最后成功时间、Gist ID、ETag、基准哈希 |
-| `sync_base.json` | 三方合并用的上一轮快照 |
+| `sync_base.json` | 三方合并用的上一轮快照（含加密凭证密文） |
+
+同步口令保存在 `secrets.json` 的 `sync/passphrase` 键，只在本机解密使用，不随 Gist 上传。
 
 安全要点：
 
@@ -281,7 +284,10 @@ rz                      # 上传到远端（弹系统文件选择框）
 - 非 Windows 首次成功解密凭证后会把生效密钥写入 `credential.key`，以后主机名、用户或启动方式变化都不会导致私钥读不出来
 - 备份迁移时，`secrets.json` 必须与 `credential.salt`、`credential.key` 一起保存；跨机器迁移请重新填写密码
 - 所有配置走 JSON 原子写，进程被杀不会留下半个文件
-- GitHub 同步使用设备码授权与私有 Gist，只上传主机 / 分组 / 收藏 / 命令与密钥元数据；密码、私钥、命令历史只留在本机
+- GitHub 同步使用设备码授权与私有 Gist，默认只上传主机 / 分组 / 收藏 / 命令与密钥元数据；命令历史与已知主机指纹永不上传
+- access token / refresh token 只存在本机凭证库；过期的 token 会在到期前自动轮换，401 时刷新重试。旧版本登录没有保存 refresh token，升级后若报 401 重新登录一次即可
+- 在「设置 → GitHub 同步 → 凭证同步」设置口令并打开开关后，主机密码 / 私钥 / passphrase 会经 PBKDF2-SHA256 + AES-256-GCM 加密后再上传；口令不上传，其他设备需输入同一口令才能解密。口令错误时远端密文原样保留
+- 同步口令也存于本机加密凭证库；忘记口令无法恢复，只能关闭凭证同步并重新填写密码与私钥
 - OAuth Client ID 属于公开值，可安全固定在客户端；Client Secret 不参与本项目的设备码流程。配置方法见 [`docs/github-oauth.md`](./docs/github-oauth.md)
 
 > 非 Windows 平台若未设置 `TERMINAL_FLY_MASTER_KEY`，会退化为本机派生密钥，
@@ -318,7 +324,7 @@ Windows 的 OpenSSH 默认 shell 是 `cmd.exe`，PTY 行为与 Linux 略有差�
 Windows 安装包采用与 `db-fly` 相同的 per-machine 方式：请求管理员权限，安装到 `Program Files` 并写入 HKLM 卸载信息。安装目录只给当前用户授予修改权限，方便后续静默更新；安装完成启动的应用仍是普通用户权限。
 
 **配置能同步到另一台电脑吗？**
-可以。在「设置 → GitHub 同步」登录后会静默同步到自己的私有 Gist，状态栏显示最后一次同步成功时间；主机、分组、收藏、命令与密钥元数据会合并，密码 / 私钥 / 历史不会上传。没有登录 GitHub 时，仍然可以拷贝 `~/.terminal-fly`，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。Client ID 配置见 [`docs/github-oauth.md`](./docs/github-oauth.md)。
+可以。在「设置 → GitHub 同步」登录后会静默同步到自己的私有 Gist，状态栏显示最后一次同步成功时间；主机、分组、收藏、命令与密钥元数据会合并。若要连密码与私钥一起迁移，在设置页设置一个同步口令并打开「同步主机密码」「同步密钥」两个开关，再在另一台设备输入同一口令即可；凭证在上传前加密，命令历史始终不上传。没有登录 GitHub 时，仍然可以拷贝 `~/.terminal-fly`，但 `secrets.json` 绑定系统用户，换机后需要重新填写密码与 passphrase。Client ID 配置见 [`docs/github-oauth.md`](./docs/github-oauth.md)。
 
 ---
 

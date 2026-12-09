@@ -34,9 +34,9 @@ type SyncTombstone struct {
 
 // SyncPayload 是 Gist 中保存的完整同步载荷。
 //
-// 刻意只包含非敏感元数据：密码、私钥、passphrase、known_hosts、历史记录
-// 与偏好设置都不在这里。HasPassword / KeyHasPassphrase 也会被脱敏清零，
-// 落地时由各设备按本机凭证库重新计算。
+// 元数据始终明文；只有当用户显式打开"同步密码 / 同步密钥"时，Secrets 才会带上
+// 一段用同步口令加密的凭证密文（见 SyncSecrets / secretbox）。HasPassword /
+// KeyHasPassphrase 仍会被脱敏清零，落地时由各设备按本机凭证库重新计算。
 type SyncPayload struct {
 	Schema     int             `json:"schema"`
 	DeviceID   string          `json:"device_id"`
@@ -47,6 +47,112 @@ type SyncPayload struct {
 	Commands   []Command       `json:"commands"`
 	Keys       []KeyMeta       `json:"keys"`
 	Tombstones []SyncTombstone `json:"tombstones"`
+	// Secrets 是 secretbox.Seal 加密后的 JSON(SyncSecrets)；空串表示不同步凭证。
+	Secrets string `json:"secrets,omitempty"`
+}
+
+// SyncSecretValue 是一条凭证及其最后变更时间。空 Value + 非零时间是"已清除"标记，
+// 这样另一台设备才能把本机删除密码/私钥的动作同步过去。
+type SyncSecretValue struct {
+	Value     string    `json:"value,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
+}
+
+// SyncSecretHost 是一台主机需要同步的凭证。
+type SyncSecretHost struct {
+	Password   SyncSecretValue `json:"password,omitempty"`
+	Passphrase SyncSecretValue `json:"passphrase,omitempty"`
+}
+
+// SyncSecretKey 是一把密钥需要同步的凭证。
+type SyncSecretKey struct {
+	Private    SyncSecretValue `json:"private,omitempty"`
+	Passphrase SyncSecretValue `json:"passphrase,omitempty"`
+}
+
+// SyncSecrets 是加密前的凭证明文集合，只在内存与加密后的 Gist 载荷里存在。
+type SyncSecrets struct {
+	Hosts map[string]SyncSecretHost `json:"hosts"`
+	Keys  map[string]SyncSecretKey  `json:"keys"`
+}
+
+// EmptySyncSecrets 返回已初始化的空凭证集合。
+func EmptySyncSecrets() SyncSecrets {
+	return SyncSecrets{Hosts: map[string]SyncSecretHost{}, Keys: map[string]SyncSecretKey{}}
+}
+
+// MergeSecrets 合并两端凭证明文：每条凭证按 UpdatedAt 取新；时间相同时非空值
+// 优先（避免误删）。过期的清除标记会被丢弃，避免载荷无限增长。
+func MergeSecrets(local, remote SyncSecrets, now time.Time) SyncSecrets {
+	out := EmptySyncSecrets()
+	for id, h := range local.Hosts {
+		out.Hosts[id] = validHostSecrets(h, now)
+	}
+	for id, h := range remote.Hosts {
+		merged := out.Hosts[id]
+		merged.Password = pickSecretValue(merged.Password, validSecret(h.Password, now))
+		merged.Passphrase = pickSecretValue(merged.Passphrase, validSecret(h.Passphrase, now))
+		if merged == (SyncSecretHost{}) {
+			delete(out.Hosts, id)
+		} else {
+			out.Hosts[id] = merged
+		}
+	}
+	for id, k := range local.Keys {
+		out.Keys[id] = validKeySecrets(k, now)
+	}
+	for id, k := range remote.Keys {
+		merged := out.Keys[id]
+		merged.Private = pickSecretValue(merged.Private, validSecret(k.Private, now))
+		merged.Passphrase = pickSecretValue(merged.Passphrase, validSecret(k.Passphrase, now))
+		if merged == (SyncSecretKey{}) {
+			delete(out.Keys, id)
+		} else {
+			out.Keys[id] = merged
+		}
+	}
+	return out
+}
+
+func validHostSecrets(h SyncSecretHost, now time.Time) SyncSecretHost {
+	h.Password = validSecret(h.Password, now)
+	h.Passphrase = validSecret(h.Passphrase, now)
+	return h
+}
+
+func validKeySecrets(k SyncSecretKey, now time.Time) SyncSecretKey {
+	k.Private = validSecret(k.Private, now)
+	k.Passphrase = validSecret(k.Passphrase, now)
+	return k
+}
+
+func validSecret(v SyncSecretValue, now time.Time) SyncSecretValue {
+	if v.Value == "" && !v.UpdatedAt.IsZero() && now.Sub(v.UpdatedAt) > tombstoneTTL {
+		return SyncSecretValue{}
+	}
+	return v
+}
+
+func pickSecretValue(a, b SyncSecretValue) SyncSecretValue {
+	if a.Value == "" && a.UpdatedAt.IsZero() {
+		return b
+	}
+	if b.Value == "" && b.UpdatedAt.IsZero() {
+		return a
+	}
+	if a.UpdatedAt.After(b.UpdatedAt) {
+		return a
+	}
+	if b.UpdatedAt.After(a.UpdatedAt) {
+		return b
+	}
+	if a.Value != "" && b.Value == "" {
+		return a
+	}
+	if b.Value != "" && a.Value == "" {
+		return b
+	}
+	return a
 }
 
 // EmptySyncPayload 返回切片均已初始化的空载荷，便于 JSON 直接遍历。
@@ -77,6 +183,7 @@ func SanitizeForSync(p SyncPayload) SyncPayload {
 	out.Folders = append([]Folder{}, p.Folders...)
 	out.Commands = append([]Command{}, p.Commands...)
 	out.Keys = append([]KeyMeta{}, p.Keys...)
+	out.Secrets = p.Secrets
 	for _, t := range p.Tombstones {
 		if t.ID == "" || t.DeletedAt.IsZero() {
 			continue
@@ -101,6 +208,8 @@ func MergeSync(base, local, remote SyncPayload, now time.Time) SyncPayload {
 	out := EmptySyncPayload()
 	out.DeviceID = local.DeviceID
 	out.UpdatedAt = now
+	// 凭证密文由 app 层在元数据合并后单独处理，这里先保留本机的版本。
+	out.Secrets = local.Secrets
 
 	bt := tombstonesByKind(base.Tombstones)
 	lt := tombstonesByKind(local.Tombstones)

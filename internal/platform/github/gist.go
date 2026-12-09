@@ -26,6 +26,9 @@ const (
 // ErrGistConflict 表示写入前校验失败：远端在读取后被其他设备改动。
 var ErrGistConflict = errors.New("gist 版本冲突")
 
+// ErrUnauthorized 表示 token 无效或已过期（HTTP 401 Bad credentials）。
+var ErrUnauthorized = errors.New("GitHub 授权已过期或无效")
+
 // Gist 是同步所需的最小信息。
 type Gist struct {
 	ID      string
@@ -37,6 +40,9 @@ type Gist struct {
 type GistClient struct {
 	HTTP    *http.Client
 	BaseURL string
+	// RefreshToken 在请求返回 401 时调用，应保存并返回新的 access token。
+	// 为 nil 时不重试，直接把 ErrUnauthorized 交给上层。
+	RefreshToken func(context.Context) (string, error)
 }
 
 func (c *GistClient) httpClient() *http.Client {
@@ -57,12 +63,7 @@ func (c *GistClient) endpoint(path string) string {
 // Discover 在用户 Gist 列表里查找本项目创建的 Gist（按 description 标记）。
 // 多设备登录同一账号时可自动找到同一个 Gist，无需手工复制 ID。
 func (c *GistClient) Discover(ctx context.Context, token string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint("?per_page=100"), nil)
-	if err != nil {
-		return "", err
-	}
-	setAuthHeaders(req, token)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.do(ctx, http.MethodGet, "?per_page=100", token, nil)
 	if err != nil {
 		return "", err
 	}
@@ -203,28 +204,58 @@ func setAuthHeaders(req *http.Request, token string) {
 }
 
 func (c *GistClient) do(ctx context.Context, method, path, token string, body any) (*http.Response, error) {
-	var reader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
+	buildRequest := func(tok string) (*http.Request, error) {
+		var reader io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			if err != nil {
+				return nil, err
+			}
+			reader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.endpoint(path), reader)
 		if err != nil {
 			return nil, err
 		}
-		reader = bytes.NewReader(b)
+		setAuthHeaders(req, tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		// Never send conditional headers on PATCH/POST: GitHub rejects them
+		// with HTTP 400 unless the endpoint explicitly supports them.
+		return req, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint(path), reader)
+
+	req, err := buildRequest(token)
 	if err != nil {
 		return nil, err
 	}
-	setAuthHeaders(req, token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
 	}
-	// Never send conditional headers on PATCH/POST: GitHub rejects them with
-	// HTTP 400 unless the specific endpoint explicitly supports them.
-	return c.httpClient().Do(req)
+	if resp.StatusCode == http.StatusUnauthorized && c.RefreshToken != nil {
+		refreshed, refreshErr := c.RefreshToken(ctx)
+		if refreshErr == nil && strings.TrimSpace(refreshed) != "" && refreshed != token {
+			_ = resp.Body.Close()
+			retryReq, buildErr := buildRequest(refreshed)
+			if buildErr != nil {
+				return nil, buildErr
+			}
+			resp, err = c.httpClient().Do(retryReq)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return resp, nil
 }
 
 func (c *GistClient) statusError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return fmt.Errorf("GitHub Gist 请求失败: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	detail := strings.TrimSpace(string(body))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w: HTTP %d: %s", ErrUnauthorized, resp.StatusCode, detail)
+	}
+	return fmt.Errorf("GitHub Gist 请求失败: HTTP %d: %s", resp.StatusCode, detail)
 }

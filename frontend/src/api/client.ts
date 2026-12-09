@@ -103,7 +103,8 @@ export const api = {
   generateKey: (input: KeyInput) => call<KeyMeta>("GenerateKey", input),
   importKey: (input: KeyInput) => call<KeyMeta>("ImportKey", input),
   renameKey: (id: string, name: string) => call<KeyMeta>("RenameKey", id, name),
-  deleteKey: (id: string) => call<void>("DeleteKey", id),
+  keyHosts: (id: string) => call<string[]>("KeyHosts", id),
+  deleteKey: (id: string, force = false) => call<void>("DeleteKey", id, force),
   exportKey: (id: string, withPrivate: boolean) =>
     call<KeyMaterial>("ExportKey", id, withPrivate),
   copyPublicKeyToHost: (hostId: string, keyId: string) =>
@@ -185,6 +186,9 @@ export const api = {
   syncLogout: () => call<void>("SyncLogout"),
   syncNow: () => call<void>("SyncNow"),
   syncSetGistId: (id: string) => call<void>("SyncSetGistID", id),
+  syncSetPassword: (password: string) => call<void>("SyncSetPassword", password),
+  syncSetOptions: (syncPasswords: boolean, syncKeys: boolean) =>
+    call<void>("SyncSetOptions", syncPasswords, syncKeys),
   syncNotifyActive: () => call<void>("SyncNotifyActive"),
 };
 

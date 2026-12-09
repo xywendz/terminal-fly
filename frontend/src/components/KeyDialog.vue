@@ -24,6 +24,10 @@ const passphrase = ref("");
 const privateKey = ref("");
 const fileInput = ref<HTMLInputElement | null>(null);
 const revealKey = ref<{ id: string; text: string } | null>(null);
+const renameOpen = ref(false);
+const renameTarget = ref<KeyMeta | null>(null);
+const renameName = ref("");
+const renameBusy = ref(false);
 
 watch(
   () => props.open,
@@ -31,6 +35,8 @@ watch(
     if (!open) return;
     mode.value = "list";
     error.value = "";
+    renameOpen.value = false;
+    revealKey.value = null;
     resetForm();
   },
 );
@@ -131,29 +137,55 @@ async function showPrivate(key: KeyMeta) {
   }
 }
 
-async function rename(key: KeyMeta) {
-  const next = window.prompt("新的密钥名称", key.name);
-  if (!next || next.trim() === "" || next === key.name) return;
+/** 与目录/分组重命名保持一致：用 Modal 而不是浏览器 prompt。 */
+function openRename(key: KeyMeta) {
+  renameTarget.value = key;
+  renameName.value = key.name;
+  renameOpen.value = true;
+}
+
+async function submitRename() {
+  const key = renameTarget.value;
+  const next = renameName.value.trim();
+  if (!key || !next || next === key.name || renameBusy.value) return;
+  renameBusy.value = true;
   try {
-    await api.renameKey(key.id, next.trim());
+    await api.renameKey(key.id, next);
+    renameOpen.value = false;
+    toast.success("密钥已重命名");
     emit("changed");
   } catch (err) {
     toast.error(toAppError(err).message);
+  } finally {
+    renameBusy.value = false;
   }
 }
 
 async function remove(key: KeyMeta) {
+  let hosts: string[] = [];
+  try {
+    hosts = await api.keyHosts(key.id);
+  } catch {
+    /* 查询失败时按普通删除走，后端仍会拦截被引用的密钥 */
+  }
+  const forced = hosts.length > 0;
   const ok = await confirmAction({
-    title: "删除密钥",
-    message: `确定删除密钥「${key.name}」吗？`,
-    detail: "私钥与 passphrase 会一并从本地凭证库清除，此操作不可恢复。",
-    confirmText: "删除",
+    title: forced ? "强制删除密钥" : "删除密钥",
+    message: forced
+      ? `密钥「${key.name}」仍被 ${hosts.length} 台主机引用：${hosts.join("、")}`
+      : `确定删除密钥「${key.name}」吗？`,
+    detail: forced
+      ? "强制删除会清除这些主机的密钥引用，之后需重新配置认证方式；私钥与 passphrase 会一并清除，不可恢复。"
+      : "私钥与 passphrase 会一并从本地凭证库清除，此操作不可恢复。",
+    confirmText: forced ? "强制删除" : "删除",
     danger: true,
   });
   if (!ok) return;
   try {
-    await api.deleteKey(key.id);
-    toast.success("密钥已删除");
+    await api.deleteKey(key.id, forced);
+    toast.success(
+      forced ? `密钥已删除，${hosts.length} 台主机的引用已清除` : "密钥已删除",
+    );
     emit("changed");
   } catch (err) {
     toast.error(toAppError(err).message);
@@ -270,7 +302,7 @@ async function remove(key: KeyMeta) {
             <button class="icon-btn" title="显示私钥" @click="showPrivate(key)">
               <Icon name="file" :size="14" />
             </button>
-            <button class="icon-btn" title="重命名" @click="rename(key)">
+            <button class="icon-btn" title="重命名" @click="openRename(key)">
               <Icon name="edit" :size="14" />
             </button>
             <button class="icon-btn icon-btn--danger" title="删除" @click="remove(key)">
@@ -290,6 +322,34 @@ async function remove(key: KeyMeta) {
         <pre class="mono">{{ revealKey.text }}</pre>
       </div>
     </div>
+  </Modal>
+
+  <Modal
+    :open="renameOpen"
+    title="重命名密钥"
+    :subtitle="`原名称：${renameTarget?.name ?? ''}`"
+    width="400px"
+    @close="renameOpen = false"
+  >
+    <div class="field">
+      <label>新名称 *</label>
+      <input
+        v-model="renameName"
+        placeholder="例如：work-laptop"
+        spellcheck="false"
+        @keyup.enter="submitRename"
+      />
+    </div>
+    <template #footer>
+      <button class="btn" @click="renameOpen = false">取消</button>
+      <button
+        class="btn btn--primary"
+        :disabled="renameBusy || !renameName.trim() || renameName.trim() === renameTarget?.name"
+        @click="submitRename"
+      >
+        {{ renameBusy ? "保存中…" : "确定" }}
+      </button>
+    </template>
   </Modal>
 </template>
 

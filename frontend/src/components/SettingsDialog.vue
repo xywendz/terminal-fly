@@ -2,8 +2,15 @@
 import { Browser, Dialogs } from "@wailsio/runtime";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
-import { api, requestUpdateCheck, toAppError } from "../api/client";
-import type { HostKeyPolicy, LoginSession, Preferences, Settings, SyncStatus } from "../api/types";
+import { EVENTS, api, onEvent, requestUpdateCheck, toAppError } from "../api/client";
+import type {
+  HostKeyPolicy,
+  LoginSession,
+  Preferences,
+  Settings,
+  SyncEvent,
+  SyncStatus,
+} from "../api/types";
 import { confirmAction } from "../stores/confirm";
 import { useToastStore } from "../stores/toast";
 import { useWorkspaceStore } from "../stores/workspace";
@@ -24,8 +31,16 @@ const knownHosts = ref<Record<string, string>>({});
 const syncStatus = ref<SyncStatus | null>(null);
 const loginSession = ref<LoginSession | null>(null);
 const gistId = ref("");
+const syncPassword = ref("");
 const syncBusy = ref(false);
 let loginTimer = 0;
+let authSuccessNotified = false;
+
+function notifyLoginSuccess() {
+  if (authSuccessNotified) return;
+  authSuccessNotified = true;
+  toast.success("GitHub 登录成功，同步已在后台启动");
+}
 
 const syncStateText = computed(() => {
   const state = syncStatus.value?.state ?? "disabled";
@@ -36,11 +51,14 @@ const syncStateText = computed(() => {
   return "未登录";
 });
 
-async function refreshSyncStatus() {
+/** poll=false 用于已经拿到终态后的状态回读，避免嵌套轮询。 */
+async function refreshSyncStatus(poll = true) {
   try {
     syncStatus.value = await api.syncStatus();
     gistId.value = syncStatus.value?.gist_id ?? "";
-    if (syncStatus.value?.state === "login") {
+    if (poll && syncStatus.value?.state === "login") {
+      // 重开设置页时也要恢复轮询；只轮询一次会在后端节流下永远停在 pending。
+      startLoginPolling();
       await pollLogin();
     } else {
       stopLoginPolling();
@@ -57,34 +75,54 @@ function stopLoginPolling() {
   }
 }
 
+function startLoginPolling() {
+  stopLoginPolling();
+  loginTimer = window.setInterval(() => void pollLogin(), 1500);
+}
+
 async function pollLogin() {
   try {
     const session = await api.syncLoginPoll();
     loginSession.value = session;
     if (session.status === "success") {
       stopLoginPolling();
-      toast.success("GitHub 登录成功，同步已在后台启动");
-      await refreshSyncStatus();
+      notifyLoginSuccess();
+      await refreshSyncStatus(false);
     } else if (session.status === "expired" || session.status === "denied") {
       stopLoginPolling();
       toast.warning(session.status === "denied" ? "已拒绝 GitHub 授权" : "授权已过期，请重试");
-      await refreshSyncStatus();
+      await refreshSyncStatus(false);
     }
-  } catch {
-    /* 轮询期间的瞬时错误忽略，下一轮继续 */
+  } catch (err) {
+    // 完成授权的那次响应可能丢失（对话框关闭 / 调用超时）。后端在无进行中
+    // 授权但已有 token 时会幂等返回 success，这里回读状态即可让界面自愈。
+    if (toAppError(err).code === "not_found") {
+      await refreshSyncStatus(false);
+    }
+    /* 其余瞬时错误由下一轮轮询继续处理 */
   }
 }
 
 async function startLogin() {
   try {
+    authSuccessNotified = false;
     loginSession.value = await api.syncLoginStart();
     await refreshSyncStatus();
-    stopLoginPolling();
-    loginTimer = window.setInterval(() => void pollLogin(), 2000);
   } catch (err) {
     toast.error(toAppError(err).message);
   }
 }
+
+/** 后端推送的状态变化是界面刷新的最终依据，不依赖某一次轮询响应是否送达。 */
+const offSyncState = onEvent<SyncEvent>(EVENTS.syncState, (event) => {
+  if (!event) return;
+  syncStatus.value = event;
+  if (event.logged_in && loginSession.value?.status === "pending") {
+    stopLoginPolling();
+    loginSession.value = null;
+    notifyLoginSuccess();
+  }
+});
 
 async function cancelLogin() {
   stopLoginPolling();
@@ -140,6 +178,40 @@ async function applyGistId() {
   }
 }
 
+async function setSyncPassword() {
+  if (!syncPassword.value || syncBusy.value) return;
+  syncBusy.value = true;
+  try {
+    await api.syncSetPassword(syncPassword.value);
+    syncPassword.value = "";
+    toast.success("同步口令已设置，下次同步会用它加密凭证");
+    await refreshSyncStatus();
+  } catch (err) {
+    toast.error(toAppError(err).message);
+  } finally {
+    syncBusy.value = false;
+  }
+}
+
+async function toggleCredentialSync(kind: "password" | "key") {
+  const status = syncStatus.value;
+  if (!status || syncBusy.value) return;
+  const syncPasswords =
+    kind === "password" ? !status.sync_passwords : status.sync_passwords;
+  const syncKeys = kind === "key" ? !status.sync_keys : status.sync_keys;
+  syncBusy.value = true;
+  try {
+    await api.syncSetOptions(syncPasswords, syncKeys);
+    await refreshSyncStatus();
+    toast.success("凭证同步设置已更新");
+  } catch (err) {
+    toast.error(toAppError(err).message);
+    await refreshSyncStatus();
+  } finally {
+    syncBusy.value = false;
+  }
+}
+
 async function logout() {
   const ok = await confirmAction({
     title: "退出 GitHub 登录",
@@ -157,13 +229,17 @@ async function logout() {
   }
 }
 
-onBeforeUnmount(stopLoginPolling);
+onBeforeUnmount(() => {
+  offSyncState();
+  stopLoginPolling();
+});
 
 watch(
   () => props.open,
   async (open) => {
     if (!open) {
       stopLoginPolling();
+      syncPassword.value = "";
       return;
     }
     prefs.value = props.settings ? { ...props.settings.preferences } : null;
@@ -405,9 +481,12 @@ async function forgetHost(address: string) {
           </div>
         </template>
         <template v-else>
+          <p v-if="syncStatus?.last_error" class="field-hint sync-error">
+            {{ syncStatus.last_error }}
+          </p>
           <p class="field-hint">
-            登录后在后台静默同步主机、分组、收藏与密钥元数据到私有 Gist。密码、私钥、命令历史不会上传。
-            GitHub 的 gist 权限可读写账号下所有 Gist，请知悉。
+            登录后在后台静默同步主机、分组、收藏与密钥元数据到私有 Gist。命令历史始终不会上传；
+            密码与私钥可在下方开启加密同步。GitHub 的 gist 权限可读写账号下所有 Gist，请知悉。
           </p>
           <div class="sync-actions">
             <button class="btn btn--primary btn--sm" :disabled="!!loginSession" @click="startLogin">
@@ -429,6 +508,60 @@ async function forgetHost(address: string) {
             <button class="btn btn--sm" @click="cancelLogin">取消</button>
           </div>
           <p class="field-hint">正在等待授权，完成后会自动关闭；授权码有效期 15 分钟。</p>
+        </div>
+
+        <div class="cred-sync">
+          <h4>凭证同步（端到端加密）</h4>
+          <p class="field-hint">
+            开启后，主机密码或私钥会先用下方口令加密，再随元数据上传到私有 Gist；
+            命令历史与已知主机指纹永不上传。其他设备需输入相同口令才能解密，口令本身不会离开本机。
+          </p>
+          <p v-if="syncStatus?.secrets_locked" class="field-hint sync-error">
+            远端包含加密凭证，但本机口令缺失或不正确；请设置正确口令后重试。远端密文不会被覆盖。
+          </p>
+          <div class="kv">
+            <span class="dim">本机同步口令</span>
+            <span :class="syncStatus?.has_sync_password ? 'chip chip--accent' : 'faint'">
+              {{ syncStatus?.has_sync_password ? "已设置" : "未设置" }}
+            </span>
+          </div>
+          <div class="field">
+            <label>设置 / 更新同步口令</label>
+            <div class="input-row">
+              <input
+                v-model="syncPassword"
+                type="password"
+                placeholder="输入新口令"
+                autocomplete="new-password"
+                spellcheck="false"
+                @keyup.enter="setSyncPassword"
+              />
+              <button class="btn btn--sm" :disabled="syncBusy || !syncPassword" @click="setSyncPassword">
+                {{ syncBusy ? "处理中…" : "应用" }}
+              </button>
+            </div>
+          </div>
+          <label class="checkbox">
+            <input
+              type="checkbox"
+              :checked="!!syncStatus?.sync_passwords"
+              :disabled="syncBusy"
+              @change="toggleCredentialSync('password')"
+            />
+            同步主机密码（加密上传）
+          </label>
+          <label class="checkbox">
+            <input
+              type="checkbox"
+              :checked="!!syncStatus?.sync_keys"
+              :disabled="syncBusy"
+              @change="toggleCredentialSync('key')"
+            />
+            同步密钥：私钥与 passphrase（加密上传）
+          </label>
+          <p class="field-hint">
+            更新口令后，其他设备会提示重新输入；关闭开关只停止本机上传，不会删除远端已有的加密凭证。
+          </p>
         </div>
       </section>
 
@@ -517,6 +650,23 @@ async function forgetHost(address: string) {
 
 .sync-error {
   color: var(--danger);
+}
+
+.cred-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+
+.cred-sync h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
 }
 
 .login-box {

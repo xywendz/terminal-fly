@@ -201,6 +201,8 @@ pending ──► running ──┬──► done
 | `secrets.json` | 加密凭证 | 低 |
 | `credential.salt` | 非 Windows 的 KDF 盐值 | 一次 |
 | `credential.key` | 非 Windows 生效的 AES 密钥（首次成功解密后落盘） | 一次 |
+| `sync_state.json` | 同步状态、Gist ID、ETag、基准哈希、凭证同步开关 | 低 |
+| `sync_base.json` | 三方合并基准快照（含凭证密文） | 低 |
 
 **为什么拆这么多文件**：历史是最高频写入源。若与主机配置同文件，每敲一条命令都要
 重写全部连接信息，既慢又容易在异常退出时把配置写坏。拆开后，任一文件损坏也只
@@ -240,6 +242,23 @@ key/<keyID>/passphrase      密钥级 passphrase
 
 约定集中在 `credential` 包中，避免各处硬编码字符串导致清理不干净
 （删除主机时按 `host/<id>/` 前缀批量删除）。
+
+### 5.4 凭证同步（可选）
+
+默认同步载荷只含元数据；用户可在设置页设置「同步口令」并打开两个开关，把主机密码
+或密钥私钥/passphrase 纳入同步。约定：
+
+- 口令存本机凭证库 `sync/passphrase`，**不上传**；明文凭证先经
+  PBKDF2-SHA256（210000 轮）+ AES-256-GCM 加密（`internal/platform/secretbox`），
+  密文以 `SyncPayload.Secrets` 进入同一个 Gist 文件。
+- 每台设备各自决定开关：关闭只停止本机上传，不删除远端已有密文。
+- 明文未变时复用同一份密文（缓存 + 明文哈希），避免随机 nonce 让每轮同步都误判
+  "本地有改动"；收到远端密文后若合并结果与之相同，也直接沿用，不重复加密。
+- 每条凭证带 `UpdatedAt`；空值 + 时间戳表示"已清除"，使删除密码也能跨设备传播。
+  合并规则在 `domain.MergeSecrets`：新者胜，同时间非空优先，90 天前的清除标记丢弃。
+- 口令错误时标记 `SecretsLocked` 并原样保留远端密文，界面提示重新输入口令；
+  不会用空串覆盖 Gist 里的加密凭证。
+- 命令历史、已知主机指纹、偏好设置永不进入同步载荷。
 
 ---
 
@@ -449,12 +468,13 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
 | --- | --- |
 | 元信息 | `Info` `Ping` |
 | 主机 | `ListHosts` `GetHost` `SaveHost` `DeleteHost` `TestHost` `Groups` `CreateGroup` `RenameGroup` `DeleteGroup` |
-| 密钥 | `ListKeys` `GenerateKey` `ImportKey` `RenameKey` `DeleteKey` `ExportKey` `CopyPublicKeyToHost` |
+| 密钥 | `ListKeys` `GenerateKey` `ImportKey` `RenameKey` `KeyHosts` `DeleteKey(id, force)` `ExportKey` `CopyPublicKeyToHost` |
 | 收藏 | `ListFavorites` `SaveCommand` `DeleteCommand` `TouchCommand` `MoveCommand` `CreateFolder` `RenameFolder` `DeleteFolder` |
 | 历史 | `ListHistory` `RecordCommand` `DeleteHistory` `ClearHistory` `GetHistoryStats` |
 | 会话 | `OpenSession` `CloseSession` `WriteSession` `ResizeSession` `ListSessions` `UploadToSession` |
 | 传输 | `Upload` `Download` `CancelTransfer` `ListTransfers` `ClearFinishedTransfers` `ListRemote` `RemoteHome` `RemoteMkdir` `RemoteRemove` `RunScpCommand` |
 | 设置 | `GetSettings` `SavePreferences` `KnownHosts` `ForgetHostKey` |
+| 同步 | `SyncStatus` `SyncLoginStart` `SyncLoginPoll` `SyncLoginCancel` `SyncLogout` `SyncNow` `SyncSetGistID` `SyncSetPassword` `SyncSetOptions` `SyncNotifyActive` |
 
 **错误约定**：Go 侧把业务错误包装成 `"[code] message"` 文本，前端
 `toAppError()` 还原为 `{code, message}`。这样在 Wails 只能 reject 字符串的限制下
@@ -627,7 +647,8 @@ App.vue                         布局、全局事件、快捷键、对话框编
 | 中间人提示 | 指纹变化时同时推送事件与错误提示，并在设置页提供"忘记指纹"入口 |
 | 私钥展示 | 导出私钥需二次确认，明文仅在弹窗内展示 |
 | 代理命令 | 仅执行用户显式配置的 `ProxyCommand`，不做任何隐式命令拼接 |
-| 删除保护 | 仍被主机引用的密钥禁止删除；删除目录不删除其中命令 |
+| 删除保护 | 密钥默认拒绝删除被引用的实例，界面二次确认后可强制删除并清除主机引用；删除目录不删除其中命令 |
+| 同步凭证 | 上传前用同步口令做 PBKDF2-SHA256 + AES-256-GCM 加密；口令只存本机凭证库；口令错误不覆盖远端密文 |
 | 数据目录覆盖 | 仅支持环境变量，避免被远端数据影响 |
 
 **已知风险**：非 Windows 平台在未设置 `TERMINAL_FLY_MASTER_KEY` 时使用"主机名 +

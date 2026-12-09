@@ -367,7 +367,13 @@ onMounted(async () => {
     }),
     onEvent<SyncEvent>(EVENTS.syncState, (event) => {
       if (!event) return;
+      const wasLoggedIn = syncStatus.value?.logged_in === true;
       syncStatus.value = event;
+      // 授权完成后立即拉取本机数据，不等下一次 sync:applied（远端可能没有变化）。
+      if (!wasLoggedIn && event.logged_in) {
+        void ws.refreshHosts();
+        void refreshKeys();
+      }
     }),
     onEvent<SyncAppliedEvent>(EVENTS.syncApplied, (event) => {
       // 同步本身保持静默；只在远端数据真的落地时刷新界面。

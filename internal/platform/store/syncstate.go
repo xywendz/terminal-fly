@@ -28,6 +28,12 @@ type SyncState struct {
 	BaseHash    string `json:"base_hash,omitempty"`
 	FailedCount int    `json:"failed_count,omitempty"`
 	LastError   string `json:"last_error,omitempty"`
+
+	// SyncPasswords / SyncKeys 是本设备是否把密码、私钥纳入同步的开关。
+	SyncPasswords bool `json:"sync_passwords,omitempty"`
+	SyncKeys      bool `json:"sync_keys,omitempty"`
+	// SecretsLocked 表示远端载荷含加密凭证但本机口令缺失或不正确。
+	SecretsLocked bool `json:"secrets_locked,omitempty"`
 }
 
 // Paths 中追加同步状态路径。

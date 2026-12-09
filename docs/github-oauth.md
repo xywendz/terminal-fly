@@ -23,8 +23,8 @@
    | Authorization callback URL | `http://localhost` | Device Flow 不使用回调，但 GitHub 要求必填 |
 
 3. **必须勾选 `Enable Device Flow`**。未勾选时 GitHub 会返回 `device_flow_disabled`，登录无法开始。
-4. 如果 **`Expire user access tokens`** 可选，**当前请取消勾选**。当前实现保存长期 access token，尚未实现 refresh token 轮换；勾选后 token 过期会导致同步静默失败，需要用户重新登录。
-   > GitHub 已宣布：从 **2027-01-05** 起，新注册的 GitHub.com OAuth App / GitHub App 将只支持会过期的用户 access token。之后新注册的应用需要配套 refresh token 支持；在此之前注册的项目请保持上述设置。
+4. 如果 **`Expire user access tokens`** 可选，勾选与否都可以：当前实现已保存 token 端点返回的 `refresh_token` 与 `expires_in`，会在到期前 2 分钟主动轮换；401 时也会刷新并重试一次。
+   > GitHub 已宣布：从 **2027-01-05** 起，新注册的 GitHub.com OAuth App / GitHub App 将只支持会过期的用户 access token（通常 8 小时，refresh token 六个月未使用失效）。本项目已支持该模式，无需为此重新注册应用。
 5. 点击 **Register application**，复制页面上的 **Client ID**（不是 Client Secret）。
 
 官方参考：
@@ -101,7 +101,10 @@ go build ./...
 - 本项目只申请 `gist` scope，用于读写一个私有 Gist（`terminal-fly-sync.json`）。
 - 注意：`gist` scope 覆盖账号下**所有** Gist，不只是同步用的那一个；授权页会明确展示该权限。
 - 同步载荷只包含主机、分组、收藏、命令与密钥**元数据**；密码、私钥、命令历史不同步。
-- access token 经系统凭证库加密保存；Gist ID、最后成功时间与 ETag 保存在本地 `sync_state.json`。
+- access token、refresh token 与到期时间经系统凭证库加密保存（键 `oauth/github/access_token`、`oauth/github/refresh_token`、`oauth/github/access_token_expires_at`），均不写入 Gist；Gist ID、最后成功时间与 ETag 保存在本地 `sync_state.json`。
+- token 轮换规则：到期前 2 分钟自动刷新；GitHub 返回 401（Bad credentials）时刷新并重试一次。刷新会使旧 refresh token 立即失效，因此新值会覆盖旧值。refresh token 失效或不存在时会清理本机授权，界面回到未登录状态并提示重新登录。
+
+> 升级提示：旧版本登录时没有保存 refresh token。若升级后同步报 401，只需在设置页重新登录一次，后续即可自动续期。
 
 ## 并发写入说明
 
@@ -123,7 +126,9 @@ Conditional request headers are not allowed in unsafe requests unless supported 
 | `expired_token` | 设备码超过 15 分钟；重新点击登录获取新码 |
 | `access_denied` | 用户在浏览器点取消；重新登录即可 |
 | `slow_down` | 轮询过快；应用会自动按 GitHub 返回的 interval 退避 |
-| 登录成功但同步报 401 | token 已过期。重新登录；若使用会过期的 token，需要后续增加 refresh token 支持 |
+| 登录成功但同步报 401 | 新版本会自动刷新 token 并重试；若本机没有 refresh token（旧版本登录）或它已过期，会提示重新登录，照做即可 |
+| `bad_refresh_token` / 反复提示"GitHub 授权已过期" | refresh token 六个月未使用已失效，重新走一次设备码登录 |
+| 浏览器已完成授权但应用仍停在验证码界面 | 已修复：后端在无进行中授权但已有 token 时幂等返回成功，前端订阅状态事件并会在重开设置页时恢复轮询；升级到当前版本即可 |
 
 ## 分叉与二次分发
 

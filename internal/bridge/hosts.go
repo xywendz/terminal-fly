@@ -118,9 +118,18 @@ func (b *Bridge) RenameKey(id, name string) (domain.KeyMeta, error) {
 	return k, nil
 }
 
-// DeleteKey 删除密钥。
-func (b *Bridge) DeleteKey(id string) error {
-	return fail(b.app.DeleteKey(id))
+// KeyHosts 返回引用密钥的主机名称。
+func (b *Bridge) KeyHosts(id string) ([]string, error) {
+	names, err := b.app.KeyHosts(id)
+	if err != nil {
+		return nil, fail(err)
+	}
+	return names, nil
+}
+
+// DeleteKey 删除密钥；force 为 true 时同时清除主机上的引用。
+func (b *Bridge) DeleteKey(id string, force bool) error {
+	return fail(b.app.DeleteKey(id, force))
 }
 
 // ExportKey 导出公钥（withPrivate 为 true 时含私钥）。
