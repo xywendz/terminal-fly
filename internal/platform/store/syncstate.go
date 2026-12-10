@@ -28,6 +28,10 @@ type SyncState struct {
 	BaseHash    string `json:"base_hash,omitempty"`
 	FailedCount int    `json:"failed_count,omitempty"`
 	LastError   string `json:"last_error,omitempty"`
+	// RateLimitedUntil 是 GitHub API 限流的恢复时间；在此之前不再发起任何同步请求。
+	RateLimitedUntil time.Time `json:"rate_limited_until,omitzero"`
+	// Tombstones 记录本机已知的删除，保证删除动作能传播到其他设备。
+	Tombstones []domain.SyncTombstone `json:"tombstones,omitempty"`
 
 	// SyncPasswords / SyncKeys 是本设备是否把密码、私钥纳入同步的开关。
 	SyncPasswords bool `json:"sync_passwords,omitempty"`

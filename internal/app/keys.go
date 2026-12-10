@@ -78,7 +78,7 @@ func (a *App) persistKey(meta domain.KeyMeta, pemBytes []byte, passphrase string
 		return domain.KeyMeta{}, err
 	}
 	keys = append(keys, meta)
-	if err := a.keys.Save(keys); err != nil {
+	if err := a.saveKeys(keys); err != nil {
 		return domain.KeyMeta{}, err
 	}
 	return meta, nil
@@ -113,7 +113,7 @@ func (a *App) RenameKey(id, name string) (domain.KeyMeta, error) {
 	for i := range keys {
 		if keys[i].ID == id {
 			keys[i].Name = name
-			if err := a.keys.Save(keys); err != nil {
+			if err := a.saveKeys(keys); err != nil {
 				return domain.KeyMeta{}, err
 			}
 			return keys[i], nil
@@ -169,7 +169,8 @@ func (a *App) DeleteKey(id string, force bool) error {
 		return domain.Errorf(domain.CodeNotFound, "密钥不存在: %s", id)
 	}
 	keys = append(keys[:idx], keys[idx+1:]...)
-	if err := a.keys.Save(keys); err != nil {
+	a.sync.RecordDeletion(domain.SyncTombKey, id)
+	if err := a.saveKeys(keys); err != nil {
 		return err
 	}
 	if err := a.cred.DeletePrefix(credential.KeyPrivatePrefix + id + "/"); err != nil {
@@ -193,8 +194,8 @@ func (a *App) DeleteKey(id string, force bool) error {
 
 // KeyMaterial 是导出结果。
 type KeyMaterial struct {
-	PublicKey  string `json:"public_key"`
-	PrivateKey string `json:"private_key,omitempty"`
+	PublicKey   string `json:"public_key"`
+	PrivateKey  string `json:"private_key,omitempty"`
 	Fingerprint string `json:"fingerprint"`
 }
 

@@ -37,5 +37,6 @@ func (b *Bridge) SyncSetOptions(syncPasswords, syncKeys bool) error {
 	return fail(b.app.SyncSetOptions(syncPasswords, syncKeys))
 }
 
-// SyncNotifyActive 由前端在窗口获得焦点时调用，触发一次静默同步检查。
+// SyncNotifyActive 声明「本地同步数据已修改」；常规改动由后端保存路径自动触发，
+// 这里只供特殊场景补发。
 func (b *Bridge) SyncNotifyActive() { b.app.SyncNotifyActive() }

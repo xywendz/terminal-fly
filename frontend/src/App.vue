@@ -411,7 +411,6 @@ onMounted(async () => {
 
   window.addEventListener("keydown", onGlobalKeydown);
   window.addEventListener("resize", onWindowResize);
-  window.addEventListener("focus", onWindowFocus);
   try {
     syncStatus.value = await api.syncStatus();
   } catch {
@@ -419,16 +418,10 @@ onMounted(async () => {
   }
 });
 
-/** 窗口重新获得焦点时做一次静默检查，后端会比较哈希后决定是否真的同步。 */
-function onWindowFocus() {
-  void api.syncNotifyActive().catch(() => undefined);
-}
-
 onBeforeUnmount(() => {
   offs.forEach((off) => off());
   window.removeEventListener("keydown", onGlobalKeydown);
   window.removeEventListener("resize", onWindowResize);
-  window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("pointermove", onResizeMove);
   window.removeEventListener("pointerup", onResizeEnd);
   window.removeEventListener("pointercancel", onResizeEnd);

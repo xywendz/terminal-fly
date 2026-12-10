@@ -665,6 +665,9 @@ async function forgetHost(address: string) {
               <p v-if="syncStatus.last_error" class="field-hint sync-error">
                 最近错误：{{ syncStatus.last_error }}
               </p>
+              <p v-if="syncStatus.rate_limited_until" class="field-hint">
+                GitHub API 限流中，预计 {{ formatDateTime(syncStatus.rate_limited_until) }} 恢复；期间不会重复发起请求。
+              </p>
               <div class="field">
                 <label>同步 Gist ID（换设备时手动指定，留空则自动发现）</label>
                 <div class="input-row">

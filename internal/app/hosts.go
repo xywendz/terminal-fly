@@ -199,7 +199,7 @@ func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 	if !replaced {
 		hosts = append(hosts, h)
 	}
-	if err := a.hosts.Save(hosts); err != nil {
+	if err := a.saveHosts(hosts); err != nil {
 		return domain.Host{}, err
 	}
 	return h, nil
@@ -210,11 +210,14 @@ func (a *App) applySecret(key, value string) error {
 		if err := a.cred.Delete(key); err != nil {
 			return domain.NewError(domain.CodeInternal, "清除凭证失败", err)
 		}
+		// HasPassword 等标记在同步载荷里会被脱敏，光靠数据指纹发现不了这类变更。
+		a.sync.NotifyLocalChange()
 		return nil
 	}
 	if err := a.cred.Put(key, value); err != nil {
 		return domain.NewError(domain.CodeInternal, "保存凭证失败", err)
 	}
+	a.sync.NotifyLocalChange()
 	return nil
 }
 
@@ -238,7 +241,8 @@ func (a *App) DeleteHost(id string) error {
 	a.closeSessionsOfHost(id)
 
 	hosts = append(hosts[:idx], hosts[idx+1:]...)
-	if err := a.hosts.Save(hosts); err != nil {
+	a.sync.RecordDeletion(domain.SyncTombHost, id)
+	if err := a.saveHosts(hosts); err != nil {
 		return err
 	}
 	if err := a.cred.DeletePrefix(credential.HostPasswordPrefix + id + "/"); err != nil {
@@ -249,10 +253,10 @@ func (a *App) DeleteHost(id string) error {
 
 // TestHostResult 是连接测试结果。
 type TestHostResult struct {
-	OK          bool   `json:"ok"`
-	Message     string `json:"message"`
+	OK            bool   `json:"ok"`
+	Message       string `json:"message"`
 	ServerVersion string `json:"server_version,omitempty"`
-	DurationMs  int64  `json:"duration_ms"`
+	DurationMs    int64  `json:"duration_ms"`
 }
 
 // TestHost 尝试连接并立即断开，用于保存前验证配置。
@@ -363,7 +367,7 @@ func (a *App) CreateGroup(name string) ([]string, error) {
 	}
 	current = append(current, name)
 	sort.Strings(current)
-	if err := a.groups.Save(current); err != nil {
+	if err := a.saveGroups(current); err != nil {
 		return nil, err
 	}
 	return a.allGroupNames()
@@ -416,7 +420,7 @@ func (a *App) RenameGroup(oldName, nextName string) ([]string, error) {
 		}
 	}
 	if changed {
-		if err := a.hosts.Save(hosts); err != nil {
+		if err := a.saveHosts(hosts); err != nil {
 			return nil, err
 		}
 	}
@@ -436,7 +440,7 @@ func (a *App) RenameGroup(oldName, nextName string) ([]string, error) {
 		registered = append(registered, nextName)
 	}
 	sort.Strings(registered)
-	if err := a.groups.Save(registered); err != nil {
+	if err := a.saveGroups(registered); err != nil {
 		return nil, err
 	}
 	return a.allGroupNames()
@@ -496,7 +500,7 @@ func (a *App) DeleteGroup(name, moveTo string) ([]string, error) {
 		changed = true
 	}
 	if changed {
-		if err := a.hosts.Save(hosts); err != nil {
+		if err := a.saveHosts(hosts); err != nil {
 			return nil, err
 		}
 	}
@@ -511,7 +515,8 @@ func (a *App) DeleteGroup(name, moveTo string) ([]string, error) {
 			kept = append(kept, g)
 		}
 	}
-	if err := a.groups.Save(kept); err != nil {
+	a.sync.RecordDeletion(domain.SyncTombGroup, name)
+	if err := a.saveGroups(kept); err != nil {
 		return nil, err
 	}
 	return a.allGroupNames()
@@ -624,7 +629,7 @@ func (a *App) touchHost(id string) {
 	for i := range hosts {
 		if hosts[i].ID == id {
 			hosts[i].LastUsedAt = now()
-			_ = a.hosts.Save(hosts)
+			_ = a.saveHosts(hosts)
 			return
 		}
 	}

@@ -9,15 +9,16 @@ import (
 type Code string
 
 const (
-	CodeInvalid    Code = "invalid_argument"
-	CodeNotFound   Code = "not_found"
-	CodeConflict   Code = "conflict"
-	CodeAuth       Code = "auth_failed"
-	CodeHostKey    Code = "host_key_changed"
-	CodeNetwork    Code = "network"
-	CodeForbidden  Code = "forbidden"
-	CodeInternal   Code = "internal"
-	CodeCanceled   Code = "canceled"
+	CodeInvalid     Code = "invalid_argument"
+	CodeNotFound    Code = "not_found"
+	CodeConflict    Code = "conflict"
+	CodeAuth        Code = "auth_failed"
+	CodeHostKey     Code = "host_key_changed"
+	CodeNetwork     Code = "network"
+	CodeForbidden   Code = "forbidden"
+	CodeRateLimited Code = "rate_limited"
+	CodeInternal    Code = "internal"
+	CodeCanceled    Code = "canceled"
 )
 
 // Error 是带错误码的业务错误。
@@ -69,7 +70,7 @@ func MessageOf(err error) string {
 
 // 常用哨兵错误。
 var (
-	ErrNotFound   = NewError(CodeNotFound, "对象不存在", nil)
-	ErrForbidden  = NewError(CodeForbidden, "操作不被允许", nil)
-	ErrCanceled   = NewError(CodeCanceled, "操作已取消", nil)
+	ErrNotFound  = NewError(CodeNotFound, "对象不存在", nil)
+	ErrForbidden = NewError(CodeForbidden, "操作不被允许", nil)
+	ErrCanceled  = NewError(CodeCanceled, "操作已取消", nil)
 )

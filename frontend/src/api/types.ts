@@ -286,6 +286,8 @@ export interface SyncStatus {
   last_success_at?: string;
   last_error?: string;
   gist_id?: string;
+  /** GitHub API 限流恢复时间；该时间之前不会发起同步请求 */
+  rate_limited_until?: string;
   /** 是否把主机密码 / 私钥与 passphrase 加密后同步 */
   sync_passwords: boolean;
   sync_keys: boolean;

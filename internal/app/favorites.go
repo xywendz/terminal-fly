@@ -107,7 +107,7 @@ func (a *App) SaveCommand(in CommandInput) (domain.Command, error) {
 	if !replaced {
 		doc.Commands = append(doc.Commands, cmd)
 	}
-	if err := a.favs.Save(doc); err != nil {
+	if err := a.saveFavorites(doc); err != nil {
 		return domain.Command{}, err
 	}
 	return cmd, nil
@@ -122,7 +122,8 @@ func (a *App) DeleteCommand(id string) error {
 	for i := range doc.Commands {
 		if doc.Commands[i].ID == id {
 			doc.Commands = append(doc.Commands[:i], doc.Commands[i+1:]...)
-			return a.favs.Save(doc)
+			a.sync.RecordDeletion(domain.SyncTombCommand, id)
+			return a.saveFavorites(doc)
 		}
 	}
 	return domain.Errorf(domain.CodeNotFound, "收藏不存在: %s", id)
@@ -138,7 +139,7 @@ func (a *App) TouchCommand(id string) error {
 		if doc.Commands[i].ID == id {
 			doc.Commands[i].UsageCount++
 			doc.Commands[i].LastUsedAt = now()
-			return a.favs.Save(doc)
+			return a.saveFavorites(doc)
 		}
 	}
 	return nil
@@ -157,7 +158,7 @@ func (a *App) MoveCommand(id, folderID string) error {
 		if doc.Commands[i].ID == id {
 			doc.Commands[i].FolderID = folderID
 			doc.Commands[i].UpdatedAt = now()
-			return a.favs.Save(doc)
+			return a.saveFavorites(doc)
 		}
 	}
 	return domain.Errorf(domain.CodeNotFound, "收藏不存在: %s", id)
@@ -195,7 +196,7 @@ func (a *App) CreateFolder(name, parentID string) (domain.Folder, error) {
 		CreatedAt: now(),
 	}
 	doc.Folders = append(doc.Folders, folder)
-	if err := a.favs.Save(doc); err != nil {
+	if err := a.saveFavorites(doc); err != nil {
 		return domain.Folder{}, err
 	}
 	return folder, nil
@@ -214,7 +215,7 @@ func (a *App) RenameFolder(id, name string) error {
 	for i := range doc.Folders {
 		if doc.Folders[i].ID == id {
 			doc.Folders[i].Name = name
-			return a.favs.Save(doc)
+			return a.saveFavorites(doc)
 		}
 	}
 	return domain.Errorf(domain.CodeNotFound, "目录不存在: %s", id)
@@ -252,13 +253,18 @@ func (a *App) DeleteFolder(id string) (movedCommands int, err error) {
 	}
 	doc.Folders = kept
 
+	// 目录里被递归删除的每一层都要留墓碑，否则另一台设备只看到命令被移走、目录还活着。
+	for id := range doomed {
+		a.sync.RecordDeletion(domain.SyncTombFolder, id)
+	}
+
 	for i := range doc.Commands {
 		if _, dead := doomed[doc.Commands[i].FolderID]; dead {
 			doc.Commands[i].FolderID = ""
 			movedCommands++
 		}
 	}
-	if err := a.favs.Save(doc); err != nil {
+	if err := a.saveFavorites(doc); err != nil {
 		return 0, err
 	}
 	return movedCommands, nil
