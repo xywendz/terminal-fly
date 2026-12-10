@@ -211,6 +211,7 @@ export const EVENTS = {
   syncState: "sync:state",
   syncApplied: "sync:applied",
   checkUpdates: "terminal-fly:check-updates",
+  openSettings: "terminal-fly:open-settings",
 } as const;
 
 /** 请求后端弹出更新窗口并立即检查。 */

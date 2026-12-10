@@ -33,6 +33,9 @@ const (
 	// singleInstanceID 是命名互斥体的名字。不加 Global\ 前缀即落在当前登录
 	// 会话里：多用户同时登录各能开一个，同一用户重复双击则被拦住。
 	singleInstanceID = "terminal-fly-single-instance"
+
+	// openSettingsEvent 由托盘菜单发往前端，与工具栏/快捷键共用设置对话框。
+	openSettingsEvent = "terminal-fly:open-settings"
 )
 
 // 前端构建产物由 build/gui.ps1 从 frontend/dist 复制到 assets/。
@@ -184,9 +187,15 @@ func main() {
 
 	tray := wailsApp.SystemTray.New()
 	tray.SetIcon(appIcon)
+	// Windows 托盘图标旁没有文字，鼠标悬停时靠 tooltip 展示项目名称。
+	tray.SetTooltip(appName + " · 轻量 SSH 终端")
 	trayMenu := wailsApp.Menu.New()
 	trayMenu.Add("显示主窗口").OnClick(func(_ *application.Context) { window.Show().Focus() })
 	trayMenu.Add("隐藏窗口").OnClick(func(_ *application.Context) { window.Hide() })
+	trayMenu.Add("设置").OnClick(func(_ *application.Context) {
+		window.Show().Focus()
+		wailsApp.Event.Emit(openSettingsEvent)
+	})
 	trayMenu.AddSeparator()
 	trayMenu.Add("检查更新").OnClick(func(_ *application.Context) { checkUpdates() })
 	trayMenu.Add("关于 " + appName).OnClick(func(_ *application.Context) { showAbout() })

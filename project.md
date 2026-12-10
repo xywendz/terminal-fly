@@ -449,15 +449,27 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
   请求，改用 `api.github.com/repos/.../releases/assets/{id}` 下载。部分网络能访问
   API 却访问不了下载域名，这一层把"检查得到但下不动"变成可用。校验和与字节
   完全一致，不影响安全性。
+- **快速检查**：`fastProvider` 先用一次不跟随跳转的 `/releases/latest` 请求读最新
+  tag；若 SemVer 判定已是最新，直接返回，不再调 API、也不下载 `checksums.txt`。
+  有新版本时由它把 release 的 tag、资产名、大小和 SHA256 摘要传给下载层。
+- **断点续传缓存**：缓存键由 `API base + tag + 资产名 + 大小 + SHA256 摘要` 组成，
+  meta 文件记录 ETag / Last-Modified / Size / Digest / 更新时间（TTL 7 天），
+  通过临时文件 + 原子重命名写入；`Init` 时清理过期 meta、孤儿 `.part` 与中断的
+  `.tmp`。读取时校验摘要格式与大小一致性，任何不匹配都退回全量下载，最终仍以
+  Wails 的 SHA256 校验为准。
 
 ### 6.7 单实例与托盘菜单
 
 ```
 托盘右键 ──┬─ 显示主窗口 / 隐藏窗口
+           ├─ 设置 ──► 显示主窗口并发 `terminal-fly:open-settings` 事件打开设置对话框
            ├─ 检查更新 ──► 与设置页同一个入口（updatesReady 未就绪则弹提示）
            ├─ 关于 terminal-fly ──► 系统原生对话框：版本 + 说明 + 仓库
            └─ 退出 terminal-fly
 ```
+
+- 托盘图标 tooltip 显示"terminal-fly · 轻量 SSH 终端"：Windows 托盘区没有
+  常驻文字，鼠标悬停时才提示项目名称，便于多应用区分。
 
 **单实例**（`internal/platform/singleinstance`，仅 Windows 生效）：
 

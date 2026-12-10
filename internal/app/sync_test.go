@@ -422,6 +422,7 @@ func TestSyncStartupChecksOnceThenWaitsForLocalChange(t *testing.T) {
 	defer core.Close()
 
 	waitFor(t, func() bool { return !core.SyncStatus().LastSuccessAt.IsZero() })
+	firstSuccess := core.SyncStatus().LastSuccessAt
 
 	// 空等一段时间：没有定时轮询，也不该因为「远端数据落盘」触发新的同步。
 	requests.Store(0)
@@ -430,9 +431,12 @@ func TestSyncStartupChecksOnceThenWaitsForLocalChange(t *testing.T) {
 		t.Fatalf("空闲时不应发起请求: %d", got)
 	}
 
-	// 本地改动后由后台 goroutine 自动同步，无需前端触发。
+	// 本地改动后由后台 goroutine 自动同步，无需前端触发。等到这次同步
+	// 真正完成再返回，避免关闭时仍在写文件、和临时目录清理竞争。
 	saveSyncHost(t, core, "beta", "10.0.0.2")
-	waitFor(t, func() bool { return requests.Load() > 0 })
+	waitFor(t, func() bool {
+		return requests.Load() > 0 && core.SyncStatus().LastSuccessAt.After(firstSuccess)
+	})
 }
 
 // waitFor 轮询等待条件成立，超时即判定失败。

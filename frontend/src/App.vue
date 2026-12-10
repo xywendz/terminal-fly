@@ -407,6 +407,9 @@ onMounted(async () => {
         toast.warning(`有 ${event.missing_private_keys} 个密钥缺少私钥，请在本机重新导入后再连接`);
       }
     }),
+    onEvent<void>(EVENTS.openSettings, () => {
+      settingsOpen.value = true;
+    }),
   ];
 
   window.addEventListener("keydown", onGlobalKeydown);

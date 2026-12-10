@@ -103,6 +103,9 @@ type SyncManager struct {
 	trigger chan struct{}
 	ctx     context.Context
 	cancel  context.CancelFunc
+	// worker 跟踪后台启动检查/变更触发协程。Stop 取消后必须等它退出，
+	// 否则应用关闭（或测试清理临时目录）时仍可能有写入落到磁盘上。
+	worker sync.WaitGroup
 
 	// 凭证明文/密文缓存：明文没变时复用同一个密文，避免随机 nonce 让
 	// 每次同步都误判为"本地有改动"。均由 mu 保护。
@@ -593,6 +596,7 @@ func (m *SyncManager) Start(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	m.ctx = ctx
 	m.cancel = cancel
+	m.worker.Add(1)
 	m.mu.Unlock()
 
 	// 记下启动时的本地数据指纹：此后只有真正改动同步数据才会触发同步，
@@ -600,6 +604,7 @@ func (m *SyncManager) Start(ctx context.Context) {
 	m.rememberFingerprint()
 
 	go func() {
+		defer m.worker.Done()
 		// 打开软件时向服务端检查一次：远端有变化就合并回本地并写回。
 		timer := time.NewTimer(syncInitialDelay)
 		select {
@@ -636,11 +641,15 @@ func (m *SyncManager) Stop() {
 	m.mu.Lock()
 	cancel := m.cancel
 	m.cancel = nil
-	m.ctx = nil
+	// 保留已取消的 ctx：退出后在途的手动同步也应拿到取消信号，
+	// 而不是回退到 Background 继续跑网络请求。
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	// 等到后台协程真正退出：它可能正在写 sync_state.json 或合并远端数据，
+	// 提前返回会让关闭进程/测试清理临时目录时撞上仍在写的文件。
+	m.worker.Wait()
 }
 
 // NotifyLocalChange 由同步数据相关的设置变更调用（登录完成、指定 Gist、改同步口令等），
