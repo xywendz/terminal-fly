@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import { api, EVENTS, onEvent, requestUpdateCheck, toAppError } from "./api/client";
+import { api, EVENTS, onEvent, toAppError } from "./api/client";
 import type {
   Host,
   HostKeyEvent,
@@ -33,6 +33,7 @@ import { clearTerminalHandlers, dispatchTerminalData } from "./runtime/terminalB
 import { confirmAction } from "./stores/confirm";
 import { usePanesStore } from "./stores/panes";
 import { useToastStore } from "./stores/toast";
+import { useUpdateStore } from "./stores/update";
 import { useWorkspaceStore } from "./stores/workspace";
 import { formatRelative } from "./utils/format";
 import {
@@ -54,6 +55,7 @@ import {
 const ws = useWorkspaceStore();
 const toast = useToastStore();
 const panes = usePanesStore();
+const update = useUpdateStore();
 
 const tabs = ref<InstanceType<typeof TerminalTabs> | null>(null);
 /** 空分屏等待绑定的叶子；连接成功后会话会落进这个分屏。 */
@@ -301,6 +303,19 @@ const editingHost = ref<Host | null>(null);
 const newHostGroup = ref("");
 const keyDialogOpen = ref(false);
 const settingsOpen = ref(false);
+/** 从状态栏「更新」或托盘进来时直接打开设置页的「关于」。 */
+const settingsTab = ref("appearance");
+
+function openSettings(tab = "appearance") {
+  settingsTab.value = tab;
+  settingsOpen.value = true;
+}
+
+/** 状态栏「更新」：把设置页切到关于页并直接开始检查，进度只在设置页里看。 */
+function openUpdateSettings() {
+  openSettings("about");
+  update.start();
+}
 const paletteOpen = ref(false);
 const paletteQuery = ref("");
 const paletteIndex = ref(0);
@@ -407,10 +422,13 @@ onMounted(async () => {
         toast.warning(`有 ${event.missing_private_keys} 个密钥缺少私钥，请在本机重新导入后再连接`);
       }
     }),
-    onEvent<void>(EVENTS.openSettings, () => {
-      settingsOpen.value = true;
+    onEvent<string | null>(EVENTS.openSettings, (tab) => {
+      openSettings(tab ?? "appearance");
     }),
   ];
+
+  // 更新进度是应用级的：订阅一次即可，设置页开关不影响它。
+  update.init();
 
   window.addEventListener("keydown", onGlobalKeydown);
   window.addEventListener("resize", onWindowResize);
@@ -648,7 +666,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
   }
   if (event.key === ",") {
     event.preventDefault();
-    settingsOpen.value = true;
+    openSettings();
     return;
   }
   if (event.key.toLowerCase() === "w" && ws.view === "terminal" && ws.activeSessionId) {
@@ -739,7 +757,7 @@ const statusText = computed(() => {
         <Icon name="play" :size="14" /> 批量
       </button>
       <span class="toolbar__sep" />
-      <button class="toolbar__btn toolbar__btn--icon" title="设置 (Ctrl+,)" @click="settingsOpen = true">
+      <button class="toolbar__btn toolbar__btn--icon" title="设置 (Ctrl+,)" @click="openSettings()">
         <Icon name="settings" :size="15" />
       </button>
     </header>
@@ -873,7 +891,7 @@ const statusText = computed(() => {
         v-if="syncStatus?.logged_in"
         class="statusbar__item statusbar__btn"
         :title="syncStatus.last_error || 'GitHub 同步：点击打开设置'"
-        @click="settingsOpen = true"
+        @click="openSettings()"
       >
         <Icon name="refresh" :size="12" />
         {{ syncStatus.state === "error" ? "同步待重试" : `已同步 · ${formatRelative(syncStatus.last_success_at)}` }}
@@ -904,10 +922,10 @@ const statusText = computed(() => {
         <Icon name="upload" :size="12" /> 传输
       </button>
       <span class="statusbar__item faint">v{{ ws.info?.version ?? "dev" }}</span>
-      <button class="statusbar__btn" title="检查更新" @click="requestUpdateCheck">
+      <button class="statusbar__btn" title="在设置页检查更新" @click="openUpdateSettings()">
         <Icon name="refresh" :size="12" /> 更新
       </button>
-      <button class="statusbar__btn" title="设置 (Ctrl+,)" @click="settingsOpen = true">
+      <button class="statusbar__btn" title="设置 (Ctrl+,)" @click="openSettings()">
         <Icon name="settings" :size="12" />
       </button>
     </footer>
@@ -934,6 +952,7 @@ const statusText = computed(() => {
 
     <SettingsDialog
       :open="settingsOpen"
+      :initial-tab="settingsTab"
       :settings="ws.settings"
       @close="settingsOpen = false"
       @saved="onSettingsSaved"

@@ -1,0 +1,162 @@
+<script setup lang="ts">
+// 侧边栏里的一行连接。
+//
+// 分组内的连接和顶层连接只差缩进/悬浮底色，其余（色点、地址、连接数、
+// 悬浮操作）完全一致，所以抽成组件，避免 Sidebar 里复制两份标记。
+import type { Host } from "../../api/types";
+import { formatRelative, hasRealTime } from "../../utils/format";
+import Icon from "./Icon.vue";
+
+const props = defineProps<{
+  host: Host;
+  /** 该主机当前活跃的会话数；大于 0 时显示徽标。 */
+  connected: number;
+  selected: boolean;
+  /** 位于分组卡片内：缩进、引导线由父级负责，这里只换悬浮底色。 */
+  inGroup?: boolean;
+}>();
+
+const emit = defineEmits<{
+  connect: [host: Host];
+  edit: [host: Host];
+  remove: [host: Host];
+  select: [host: Host];
+  dragstart: [event: DragEvent, host: Host];
+  dragend: [];
+}>();
+</script>
+
+<template>
+  <div
+    class="host"
+    :class="{ 'host--selected': props.selected, 'host--in-group': props.inGroup }"
+    :title="`${props.host.username}@${props.host.address}:${props.host.port} · 拖拽可移入分组，拖到空白处移到最外层`"
+    draggable="true"
+    @click="emit('select', props.host)"
+    @dblclick="emit('connect', props.host)"
+    @dragstart="emit('dragstart', $event, props.host)"
+    @dragend="emit('dragend')"
+  >
+    <span class="host__dot" :style="{ background: props.host.color || 'var(--text-faint)' }" />
+    <div class="host__main">
+      <div class="host__name truncate">{{ props.host.name }}</div>
+      <div class="host__addr truncate">
+        {{ props.host.username }}@{{ props.host.address }}
+        <span v-if="hasRealTime(props.host.last_used_at)" class="faint">· {{ formatRelative(props.host.last_used_at) }}</span>
+      </div>
+    </div>
+    <span v-if="props.connected > 0" class="host__badge">{{ props.connected }}</span>
+    <div class="host__actions">
+      <button class="icon-btn" title="连接" @click.stop="emit('connect', props.host)">
+        <Icon name="play" :size="13" />
+      </button>
+      <button class="icon-btn" title="编辑" @click.stop="emit('edit', props.host)">
+        <Icon name="edit" :size="13" />
+      </button>
+      <button
+        class="icon-btn icon-btn--danger"
+        title="删除"
+        @click.stop="emit('remove', props.host)"
+      >
+        <Icon name="trash" :size="13" />
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.host {
+  /* 悬浮底色由父级决定：分组卡片内用 panel-3，根层级用 panel-2。 */
+  --row-hover: var(--panel-2);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  cursor: grab;
+  user-select: none;
+  transition: background 0.1s ease;
+}
+
+.host:active {
+  cursor: grabbing;
+}
+
+.host--in-group {
+  --row-hover: var(--panel-3);
+  /* 缩进让出分组卡片里的树形引导线。 */
+  padding-left: 20px;
+}
+
+.host:hover {
+  background: var(--row-hover);
+}
+
+.host--selected {
+  background: var(--accent-soft);
+}
+
+.host__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.host__main {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.host__name {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.host__addr {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+}
+
+/* 连接数用 success 而非主题色：它是“正在运行”的状态，不是品牌强调。 */
+.host__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.host__actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  position: absolute;
+  right: 4px;
+  padding-left: 12px;
+  background: linear-gradient(to right, transparent, var(--row-hover) 30%);
+  border-radius: var(--radius-sm);
+}
+
+.host:hover .host__actions {
+  display: flex;
+}
+
+.host:hover .host__badge {
+  display: none;
+}
+
+.host__actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+</style>

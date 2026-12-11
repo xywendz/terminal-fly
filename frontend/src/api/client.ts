@@ -212,9 +212,28 @@ export const EVENTS = {
   syncApplied: "sync:applied",
   checkUpdates: "terminal-fly:check-updates",
   openSettings: "terminal-fly:open-settings",
+  /** 后端宣告「用户可见的更新流程已开始」（后台静默检查不发）。 */
+  updateStarted: "terminal-fly:update-started",
+  /** 更新器事件之外、由本项目补报的失败（如替换二进制失败）。 */
+  updateFailed: "terminal-fly:update-failed",
+  /** 以下来自 Wails 更新器，payload 见 stores/update.ts 的注释。 */
+  updateAvailable: "wails:updater:update-available",
+  updateNone: "wails:updater:no-update",
+  updateDownloadStarted: "wails:updater:download-started",
+  updateProgress: "wails:updater:download-progress",
+  updateDownloadComplete: "wails:updater:download-complete",
+  updateVerifying: "wails:updater:verifying",
+  updateInstalling: "wails:updater:installing",
+  updateReady: "wails:updater:update-ready",
+  updateError: "wails:updater:error",
 } as const;
 
-/** 请求后端弹出更新窗口并立即检查。 */
+/**
+ * 请求后端执行一次更新：检查 → 下载 → 校验 → 自动替换并重启。
+ *
+ * 后端在独立 goroutine 里跑完整流程，前端只通过事件画进度条，
+ * 所以关掉设置页或隐藏窗口都不会中断。
+ */
 export function requestUpdateCheck(): void {
   void Events.Emit(EVENTS.checkUpdates, null);
 }

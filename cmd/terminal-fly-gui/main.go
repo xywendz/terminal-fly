@@ -34,7 +34,8 @@ const (
 	// 会话里：多用户同时登录各能开一个，同一用户重复双击则被拦住。
 	singleInstanceID = "terminal-fly-single-instance"
 
-	// openSettingsEvent 由托盘菜单发往前端，与工具栏/快捷键共用设置对话框。
+	// openSettingsEvent 由托盘菜单发往前端，与工具栏/快捷键共用设置对话框；
+	// payload 可以是目标 tab（例如 "about"），为空则打开默认页。
 	openSettingsEvent = "terminal-fly:open-settings"
 )
 
@@ -127,7 +128,9 @@ func main() {
 	// GitHub 同步在独立 goroutine 中静默运行；未登录时每轮自检后立即返回。
 	core.StartSync(wailsApp.Context())
 
-	// 手动检查更新：前端设置页（事件）与托盘菜单共用同一条路径。
+	// 手动检查更新：前端（设置页 / 状态栏）与托盘菜单共用同一条路径。
+	// 更新全程在后台跑，主窗口底部的进度条只负责展示——关掉设置页、
+	// 把窗口收进托盘都不会中断下载，下载校验完成后自动替换并重启。
 	updatesReady := false
 	checkUpdates := func() {
 		if !updatesReady {
@@ -135,11 +138,13 @@ func main() {
 				SetTitle("检查更新").
 				SetMessage("当前平台暂不支持应用内自动更新，请到仓库 Release 页面下载新版。").
 				Show()
+			// 同时给前端一个终态，否则进度条会停在「检查中」。
+			wailsApp.Event.Emit(selfupdate.FailedEvent, "当前平台暂不支持应用内自动更新，请到仓库 Release 页面下载新版")
 			return
 		}
 		go func() {
-			if err := selfupdate.CheckNow(wailsApp.Context(), wailsApp.Updater); err != nil {
-				log.Printf("检查更新失败: %v", err)
+			if err := selfupdate.Start(wailsApp.Context(), wailsApp.Updater); err != nil {
+				log.Printf("更新失败: %v", err)
 			}
 		}()
 	}
@@ -161,7 +166,9 @@ func main() {
 	// zip，两者都能被 Wails 更新器原地替换。其它平台保持正常启动，点击
 	// 更新时由 checkUpdates 给出明确提示。
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		if err := selfupdate.Init(wailsApp.Updater, bridge.Version); err != nil {
+		// 更新器自己会往事件总线发进度/错误；这里把它接上，前端才能画进度条。
+		sender := func(name string, data ...any) { wailsApp.Event.Emit(name, data...) }
+		if err := selfupdate.Init(wailsApp.Updater, bridge.Version, sender); err != nil {
 			log.Printf("自动更新初始化失败（不影响正常使用）: %v", err)
 		} else {
 			updatesReady = true
@@ -197,7 +204,12 @@ func main() {
 		wailsApp.Event.Emit(openSettingsEvent)
 	})
 	trayMenu.AddSeparator()
-	trayMenu.Add("检查更新").OnClick(func(_ *application.Context) { checkUpdates() })
+	trayMenu.Add("检查更新").OnClick(func(_ *application.Context) {
+		// 进度只在设置页里显示，所以从托盘触发也要把窗口和关于页一起打开。
+		window.Show().Focus()
+		wailsApp.Event.Emit(openSettingsEvent, "about")
+		checkUpdates()
+	})
 	trayMenu.Add("关于 " + appName).OnClick(func(_ *application.Context) { showAbout() })
 	trayMenu.AddSeparator()
 	trayMenu.Add("退出 " + appName).OnClick(func(_ *application.Context) { wailsApp.Quit() })

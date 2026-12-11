@@ -31,6 +31,8 @@ const paths: Record<string, string[]> = {
   "chevron-right": ["M9.5 6l6 6-6 6"],
   "chevron-down": ["M6 9.5l6 6 6-6"],
   "chevron-left": ["M14.5 6l-6 6 6 6"],
+  /* 三个点用极短线绘制，靠 stroke-linecap: round 变成圆点。 */
+  more: ["M5.5 12h.01", "M12 12h.01", "M18.5 12h.01"],
   "panel-left": ["M3.5 5.5h17v13h-17z", "M9 5.5v13"],
   play: ["M7.5 5l11 7-11 7z"],
   copy: ["M9 9h10.5v10.5H9z", "M5 15V4.5h10.5"],

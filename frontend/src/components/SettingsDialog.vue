@@ -2,7 +2,7 @@
 import { Browser, Dialogs } from "@wailsio/runtime";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
-import { EVENTS, api, onEvent, requestUpdateCheck, toAppError } from "../api/client";
+import { EVENTS, api, onEvent, toAppError } from "../api/client";
 import type {
   LoginSession,
   Preferences,
@@ -14,12 +14,18 @@ import { confirmAction } from "../stores/confirm";
 import { useToastStore } from "../stores/toast";
 import { useWorkspaceStore } from "../stores/workspace";
 import { formatDateTime, formatRelative } from "../utils/format";
+import UpdateProgress from "./UpdateProgress.vue";
 import Icon from "./ui/Icon.vue";
 import Modal from "./ui/Modal.vue";
 
 const ws = useWorkspaceStore();
 
-const props = defineProps<{ open: boolean; settings: Settings | null }>();
+const props = defineProps<{
+  open: boolean;
+  settings: Settings | null;
+  /** 从状态栏「更新」或托盘进来时直接落在关于页。 */
+  initialTab?: string;
+}>();
 const emit = defineEmits<{ close: []; saved: [prefs: Preferences] }>();
 
 const toast = useToastStore();
@@ -27,7 +33,6 @@ const prefs = ref<Preferences | null>(null);
 const saving = ref(false);
 const knownHosts = ref<Record<string, string>>({});
 
-// ---------- 分组 tab ----------
 type TabId = "appearance" | "terminal" | "transfer" | "security" | "sync" | "about";
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
@@ -82,6 +87,14 @@ const dirtyTabs = computed(() => {
   }
   return out;
 });
+
+watch(
+  () => props.initialTab,
+  (tab) => {
+    // 设置页已经开着时再点状态栏「更新」，也要切到关于页。
+    if (props.open && TABS.some((item) => item.id === tab)) activeTab.value = tab as TabId;
+  },
+);
 
 watch(activeTab, () => {
   // 分组内容共用同一个滚动容器，切组后停在半截会让人以为内容缺失。
@@ -312,6 +325,8 @@ watch(
       syncPassword.value = "";
       return;
     }
+    const wanted = props.initialTab;
+    activeTab.value = TABS.some((tab) => tab.id === wanted) ? (wanted as TabId) : "appearance";
     prefs.value = props.settings ? { ...props.settings.preferences } : null;
     baseline.value = prefs.value ? JSON.stringify(prefs.value) : "";
     try {
@@ -806,11 +821,7 @@ async function forgetHost(address: string) {
             </div>
           </div>
 
-          <div class="sync-actions">
-            <button class="btn btn--sm" @click="requestUpdateCheck">
-              <Icon name="refresh" :size="13" /> 检查更新
-            </button>
-          </div>
+          <UpdateProgress :current-version="props.settings?.version || ''" />
         </section>
       </div>
     </div>
@@ -1010,6 +1021,7 @@ async function forgetHost(address: string) {
 .sync-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 7px;
 }
 
