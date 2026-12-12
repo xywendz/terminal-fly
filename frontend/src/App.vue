@@ -202,20 +202,40 @@ function resetRightWidth() {
  * 状态栏「传输」按钮把文件传输作为下半框打开，终端留在上半框，
  * 这样传文件时还能看远端命令输出。整页传输视图与下方分栏互斥。
  */
-const bottomTransferOpen = ref(false);
+/**
+ * 传输分栏按会话归属：每个会话各自记着是否打开，
+ * 切到别的会话就隐藏，切回来才恢复。还没有会话时用空串临时占位。
+ */
+const transferOpenSessionIds = ref<Set<string>>(new Set());
+const bottomTransferOpen = computed(() =>
+  transferOpenSessionIds.value.has(ws.activeSessionId),
+);
 const bottomTransferHeight = ref(readStoredTransferHeight());
 /** 拖拽期间的临时高度，松手才写回；避免 xterm 每一帧都重新 fit。 */
 const dragHeight = ref(bottomTransferHeight.value);
 const bottomResizing = ref(false);
 const bottomTransferStyle = computed(() => ({ height: `${dragHeight.value}px` }));
 
+/** 打开状态记在当前会话名下，而不是一个全局布尔值。 */
+function setBottomTransfer(open: boolean, sessionId = ws.activeSessionId) {
+  const next = new Set(transferOpenSessionIds.value);
+  if (open) next.add(sessionId);
+  else next.delete(sessionId);
+  transferOpenSessionIds.value = next;
+}
+
+function closeBottomTransfer() {
+  setBottomTransfer(false);
+  nextTick(() => tabs.value?.fitAll());
+}
+
 function toggleBottomTransfer() {
   if (ws.view === "transfer") {
-    // 从整页传输一键回到"终端 + 下半框传输"。
+    // 从整页传输一键回到"终端 + 下半框传输"，归当前会话所有。
     ws.view = "terminal";
-    bottomTransferOpen.value = true;
+    setBottomTransfer(true);
   } else {
-    bottomTransferOpen.value = !bottomTransferOpen.value;
+    setBottomTransfer(!bottomTransferOpen.value);
   }
   nextTick(() => tabs.value?.fitAll());
 }
@@ -711,10 +731,44 @@ watch(
   () => ws.view,
   (view) => {
     // 侧边栏切到整页传输时收起下方分栏，避免同时出现两个传输面板。
-    if (view === "transfer") bottomTransferOpen.value = false;
+    if (view === "transfer") transferOpenSessionIds.value = new Set();
     if (view === "terminal") {
       requestAnimationFrame(() => tabs.value?.fitActive());
     }
+  },
+);
+
+/** 面板因切换会话而隐藏时，终端重新占满高度，xterm 要跟着重算列行。 */
+watch(bottomTransferOpen, (open) => {
+  if (!open) nextTick(() => tabs.value?.fitAll());
+});
+
+watch(
+  [() => ws.activeSessionId, () => ws.sessions.map((s) => s.id).join(",")],
+  ([activeId, sessionIds], [previousActiveId]) => {
+    const open = transferOpenSessionIds.value;
+    const alive = new Set(sessionIds ? sessionIds.split(",") : []);
+    let next = open;
+    // 连接占位页（log_xxx）被真实会话替换时，把面板归属一起迁过去，
+    // 否则刚连上就看到面板突然消失。
+    if (
+      activeId &&
+      previousActiveId?.startsWith("log_") &&
+      open.has(previousActiveId) &&
+      !alive.has(previousActiveId)
+    ) {
+      next = new Set(next);
+      next.delete(previousActiveId);
+      next.add(activeId);
+    }
+    // 会话已关闭：清掉残留归属，避免以后新建会话撞上旧标记。
+    for (const id of next) {
+      if (id && !alive.has(id)) {
+        if (next === open) next = new Set(next);
+        next.delete(id);
+      }
+    }
+    if (next !== open) transferOpenSessionIds.value = next;
   },
 );
 
@@ -835,7 +889,7 @@ const statusText = computed(() => {
               :preferences="preferences"
               :active="true"
               closable
-              @close="bottomTransferOpen = false"
+              @close="closeBottomTransfer"
             />
           </div>
         </template>
