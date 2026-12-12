@@ -602,6 +602,13 @@ function onRegionDrop(event: DragEvent, leafId: string) {
   else panes.moveTab(id, leafId, "");
 }
 
+/** 标签 tooltip：跳板会话补上链路，排查"为什么连不上"时能一眼看到路径。 */
+function tabTitle(session: SessionInfo): string {
+  const base = `${session.username}@${session.address}`;
+  const via = session.jump_hosts?.length ? ` · 经 ${session.jump_hosts.join(" → ")}` : "";
+  return base + via;
+}
+
 function tabClasses(session: SessionInfo): Record<string, boolean> {
   return {
     "tab--active": session.id === props.activeId,
@@ -762,7 +769,7 @@ function onMenuKeydown(event: KeyboardEvent) {
                     class="tab"
                     :class="tabClasses(session)"
                     draggable="true"
-                    :title="`${session.username}@${session.address}`"
+                    :title="tabTitle(session)"
                     @click="emit('activate', session.id)"
                     @mousedown.middle.prevent="emit('close', session.id)"
                     @contextmenu="openMenu($event, 'tab', session.id)"
@@ -787,7 +794,7 @@ function onMenuKeydown(event: KeyboardEvent) {
               class="tab"
               :class="tabClasses(session)"
               draggable="true"
-              :title="`${session.username}@${session.address}`"
+              :title="tabTitle(session)"
               @click="emit('activate', session.id)"
               @mousedown.middle.prevent="emit('close', session.id)"
               @contextmenu="openMenu($event, 'tab', session.id)"

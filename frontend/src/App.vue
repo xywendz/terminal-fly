@@ -537,10 +537,18 @@ function pickPaletteHost(host: Host) {
 }
 
 async function removeHost(host: Host) {
+  // 被用作跳板机时，删除会让依赖它的主机退回直连，必须提前说清楚。
+  const dependents = ws.hosts.filter((h) => h.jump_host_id === host.id);
+  const jumpNote =
+    dependents.length > 0
+      ? `该主机正被 ${dependents.length} 台主机用作跳板（${dependents
+          .map((h) => h.name)
+          .join("、")}），删除后它们将改为直连。`
+      : "";
   const ok = await confirmAction({
     title: "删除主机",
     message: `确定删除「${host.name}」吗？`,
-    detail: "该主机保存的密码与 passphrase 也会一并清除。",
+    detail: `${jumpNote}该主机保存的密码与 passphrase 也会一并清除。`,
     danger: true,
     confirmText: "删除",
   });
@@ -989,6 +997,7 @@ const statusText = computed(() => {
       :host="editingHost"
       :keys="keys"
       :groups="ws.groups"
+      :hosts="ws.hosts"
       :default-group="newHostGroup"
       @close="hostDialogOpen = false"
       @saved="onHostSaved"

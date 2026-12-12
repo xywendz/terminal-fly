@@ -53,6 +53,11 @@ type Host struct {
 	// ProxyCommand 预留：本地代理命令（如 nc -X 5 -x ...）。
 	ProxyCommand string `json:"proxy_command,omitempty"`
 
+	// JumpHostID 指向前置跳板机（另一台已保存主机的 ID），空表示直连。
+	// 多级跳通过链式引用表达：目标的 JumpHostID 指向 A、A 的 JumpHostID 指向 B，
+	// 拨号顺序即 B → A → 目标。与 ProxyCommand 互斥（保存时校验）。
+	JumpHostID string `json:"jump_host_id,omitempty"`
+
 	Tags  []string `json:"tags,omitempty"`
 	Color string   `json:"color,omitempty"`
 	Notes string   `json:"notes,omitempty"`
@@ -185,9 +190,15 @@ type SessionInfo struct {
 	StartedAt  time.Time     `json:"started_at"`
 	EndedAt    time.Time     `json:"ended_at,omitempty"`
 	ExitReason string        `json:"exit_reason,omitempty"`
+	// JumpHosts 是本次会话经过的跳板机名称（拨号顺序），仅用于界面展示。
+	JumpHosts []string `json:"jump_hosts,omitempty"`
 	// Transferring 表示当前是否有 lrzsz/trzsz 传输在进行。
 	Transferring bool `json:"transferring"`
 }
+
+// MaxJumpDepth 是跳板机链路的最大级数（不含目标主机），超过即拒绝连接。
+// 深链的失败代价随级数线性放大（每一跳都要拨号+握手），因此设硬上限。
+const MaxJumpDepth = 4
 
 // TransferDirection 表示传输方向。
 type TransferDirection string

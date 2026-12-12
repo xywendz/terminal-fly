@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -30,9 +32,11 @@ type HostDraft struct {
 	TerminalType string            `json:"terminal_type"`
 	Charset      string            `json:"charset"`
 	ProxyCommand string            `json:"proxy_command"`
-	Tags         []string          `json:"tags"`
-	Color        string            `json:"color"`
-	Notes        string            `json:"notes"`
+	// JumpHostID 指向前置跳板机；与 ProxyCommand 互斥。
+	JumpHostID string   `json:"jump_host_id"`
+	Tags       []string `json:"tags"`
+	Color      string   `json:"color"`
+	Notes      string   `json:"notes"`
 }
 
 // ToHost 转换成领域实体，时间戳留空由保存逻辑填充。
@@ -49,6 +53,7 @@ func (d HostDraft) ToHost() domain.Host {
 		TerminalType: d.TerminalType,
 		Charset:      d.Charset,
 		ProxyCommand: d.ProxyCommand,
+		JumpHostID:   d.JumpHostID,
 		Tags:         d.Tags,
 		Color:        d.Color,
 		Notes:        d.Notes,
@@ -103,6 +108,7 @@ func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 	h.Address = strings.TrimSpace(h.Address)
 	h.Username = strings.TrimSpace(h.Username)
 	h.Group = strings.TrimSpace(h.Group)
+	h.JumpHostID = strings.TrimSpace(h.JumpHostID)
 
 	if h.Name == "" {
 		return domain.Host{}, domain.NewError(domain.CodeInvalid, "主机名称不能为空", nil)
@@ -162,6 +168,12 @@ func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 		h.LastUsedAt = prev.LastUsedAt
 	}
 	h.UpdatedAt = nowTime
+
+	// 跳板机链路校验：把新配置代入主机列表后跑一次解析，自引用、环、缺失、
+	// 超深与 ProxyCommand 冲突都能一次覆盖，避免把非法链路写进 hosts.json。
+	if err := a.validateJumpChain(hosts, h); err != nil {
+		return domain.Host{}, err
+	}
 
 	// 凭证处理：先写凭证再写配置，避免配置显示"已保存密码"但实际没有。
 	if in.Password != nil {
@@ -241,6 +253,21 @@ func (a *App) DeleteHost(id string) error {
 	a.closeSessionsOfHost(id)
 
 	hosts = append(hosts[:idx], hosts[idx+1:]...)
+
+	// 清理指向该主机的跳板引用：删除跳板机后，依赖它的主机退回直连，
+	// 而不是留下一条指向已删除主机的悬挂链路（下次连接必然失败）。
+	referencesCleared := false
+	for i := range hosts {
+		if hosts[i].JumpHostID == id {
+			hosts[i].JumpHostID = ""
+			hosts[i].UpdatedAt = now()
+			referencesCleared = true
+		}
+	}
+	if referencesCleared {
+		a.notify("info", "该主机被用作跳板，相关主机已改为直连")
+	}
+
 	a.sync.RecordDeletion(domain.SyncTombHost, id)
 	if err := a.saveHosts(hosts); err != nil {
 		return err
@@ -270,12 +297,12 @@ func (a *App) TestHost(in HostInput) (TestHostResult, error) {
 	if in.Password != nil && *in.Password != "" {
 		h.HasPassword = true
 	}
-	client, err := a.dialHostWithOverride(h, in)
+	client, closeChain, err := a.dialChainEphemeral(h, in)
 	if err != nil {
 		return TestHostResult{OK: false, Message: domain.MessageOf(err), DurationMs: time.Since(start).Milliseconds()}, nil
 	}
 	version := string(client.SSH().ServerVersion())
-	_ = client.Close()
+	closeChain()
 	return TestHostResult{
 		OK:            true,
 		Message:       "连接成功",
@@ -522,14 +549,22 @@ func (a *App) DeleteGroup(name, moveTo string) ([]string, error) {
 	return a.allGroupNames()
 }
 
-// dialHost 使用已保存的凭证建立连接。
+// 拨号超时：单跳沿用原有 20s；整条链路另有总预算，避免多级跳逐跳叠加。
+const (
+	hopTimeout   = 20 * time.Second
+	chainBudget  = 60 * time.Second
+	keepAliveGap = 30 * time.Second
+)
+
+// dialHost 使用已保存的凭证建立连接（不经跳板）。
 func (a *App) dialHost(h domain.Host) (*sshx.Client, error) {
 	// 空 HostInput 表示"不使用任何临时覆盖"，密码/口令全部从凭证库读取。
-	return a.dialHostWithOverride(h, HostInput{})
+	return a.dialHostOver(h, HostInput{}, nil, hopTimeout)
 }
 
-// dialHostWithOverride 允许用入参中的临时密码/密钥覆盖已保存凭证（保存前测试用）。
-func (a *App) dialHostWithOverride(h domain.Host, in HostInput) (*sshx.Client, error) {
+// dialHostOver 建立到 h 的连接。parent 非 nil 时表示经跳板：传输层改为在
+// parent 上打开一条 direct-tcpip 通道，本机的 ProxyCommand 随之失效。
+func (a *App) dialHostOver(h domain.Host, in HostInput, parent *sshx.Client, timeout time.Duration) (*sshx.Client, error) {
 	prefs, err := a.prefs.Load()
 	if err == nil {
 		a.verifier.SetPolicy(prefs.HostKeyPolicy)
@@ -539,19 +574,60 @@ func (a *App) dialHostWithOverride(h domain.Host, in HostInput) (*sshx.Client, e
 	if err != nil {
 		return nil, err
 	}
-	client, err := sshx.Dial(sshx.DialOptions{
+	if timeout <= 0 {
+		timeout = hopTimeout
+	}
+	opts := sshx.DialOptions{
 		Address:           h.AddressString(),
 		User:              h.Username,
 		Auth:              auth,
-		Timeout:           20 * time.Second,
+		Timeout:           timeout,
 		HostKeyCallback:   a.verifier.Callback(),
-		ProxyCommand:      h.ProxyCommand,
-		KeepAliveInterval: 30 * time.Second,
-	})
-	if err != nil {
-		return nil, err
+		KeepAliveInterval: keepAliveGap,
 	}
-	return client, nil
+	if parent != nil {
+		// 每跳的凭证、指纹校验、keepalive 都取自该跳自己的配置，互不串味。
+		opts.Dialer = func(ctx context.Context, address string) (net.Conn, error) {
+			return parent.DialTCP(ctx, address)
+		}
+	} else {
+		opts.ProxyCommand = h.ProxyCommand
+	}
+	return sshx.Dial(opts)
+}
+
+// dialChainEphemeral 为"测试连接"建立一条临时链路：逐跳拨号但不进连接池，
+// 返回的 close 会按逆序关闭整条链，不影响正在使用的会话。
+func (a *App) dialChainEphemeral(h domain.Host, in HostInput) (*sshx.Client, func(), error) {
+	chain, err := a.resolveChain(h)
+	if err != nil {
+		return nil, nil, err
+	}
+	clients := make([]*sshx.Client, 0, len(chain))
+	closeAll := func() {
+		for i := len(clients) - 1; i >= 0; i-- {
+			_ = clients[i].Close()
+		}
+	}
+	var parent *sshx.Client
+	for i, hop := range chain {
+		// 临时密码/口令只作用于目标主机，跳板机一律用已保存凭证。
+		override := HostInput{}
+		if i == len(chain)-1 {
+			override = in
+		}
+		client, err := a.dialHostOver(hop, override, parent, hopTimeout)
+		if err != nil {
+			closeAll()
+			if len(chain) > 1 {
+				return nil, nil, wrapHopError(err, i, hop, len(chain))
+			}
+			return nil, nil, err
+		}
+		clients = append(clients, client)
+		parent = client
+	}
+	return parent, closeAll, nil
 }
 
 // authMaterials 按主机配置组装认证材料。

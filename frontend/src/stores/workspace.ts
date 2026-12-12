@@ -38,6 +38,25 @@ interface WorkspaceState {
   hiddenGroups: string[];
 }
 
+/**
+ * 搜索用的跳板机名称串：让"搜 bastion"能找出所有经它跳转的主机。
+ * 只回溯一层即可满足搜索需要，完整链路校验由后端负责。
+ */
+function jumpNamesOf(hosts: Host[], host: Host): string {
+  if (!host.jump_host_id) return "";
+  const names: string[] = [];
+  const visited = new Set<string>([host.id]);
+  let next = host.jump_host_id;
+  while (next && !visited.has(next)) {
+    visited.add(next);
+    const hop = hosts.find((h) => h.id === next);
+    if (!hop) break;
+    names.push(hop.name);
+    next = hop.jump_host_id ?? "";
+  }
+  return names.join(" ");
+}
+
 export const useWorkspaceStore = defineStore("workspace", {
   state: (): WorkspaceState => ({
     ready: false,
@@ -77,7 +96,7 @@ export const useWorkspaceStore = defineStore("workspace", {
         if (keyword) {
           const haystack = `${host.name} ${host.address} ${host.username} ${host.group} ${
             host.tags?.join(" ") ?? ""
-          }`.toLowerCase();
+          } ${jumpNamesOf(state.hosts, host)}`.toLowerCase();
           if (!haystack.includes(keyword)) continue;
         }
         // 无分组的连接不在这里生成伪分组，而是由 ungroupedHosts 直接铺在根层级。
@@ -100,7 +119,11 @@ export const useWorkspaceStore = defineStore("workspace", {
       return state.hosts.filter((host) => {
         if (host.group?.trim()) return false;
         if (!keyword) return true;
-        const haystack = `${host.name} ${host.address} ${host.username} ${host.tags?.join(" ") ?? ""}`.toLowerCase();
+        const haystack =
+          `${host.name} ${host.address} ${host.username} ${host.tags?.join(" ") ?? ""} ${jumpNamesOf(
+            state.hosts,
+            host,
+          )}`.toLowerCase();
         return haystack.includes(keyword);
       });
     },
@@ -185,6 +208,7 @@ export const useWorkspaceStore = defineStore("workspace", {
         terminal_type: host.terminal_type,
         charset: host.charset,
         proxy_command: host.proxy_command,
+        jump_host_id: host.jump_host_id ?? "",
         tags: host.tags,
         color: host.color,
         notes: host.notes,

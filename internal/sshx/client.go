@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -34,6 +35,9 @@ type DialOptions struct {
 	Timeout         time.Duration
 	HostKeyCallback ssh.HostKeyCallback
 	ProxyCommand    string
+	// Dialer 可选：自定义传输层的建立方式。非 nil 时优先于 ProxyCommand 与
+	// net.Dial，跳板机链路用它把上一跳的 direct-tcpip 通道接进来。
+	Dialer func(ctx context.Context, address string) (net.Conn, error)
 	// KeepAliveInterval 为 0 时使用默认 30s；负数表示关闭。
 	KeepAliveInterval time.Duration
 	BannerCallback    func(message string) error
@@ -97,6 +101,12 @@ func Dial(opts DialOptions) (*Client, error) {
 		return nil, err
 	}
 
+	// 跳板通道是应用层管道，没有内核级连接超时：握手阶段加一层 deadline，
+	// 避免"通道已打开但对端不响应"把连接卡死；握手完成后立即清除。
+	if opts.Dialer != nil {
+		_ = conn.SetDeadline(time.Now().Add(opts.Timeout))
+	}
+
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, opts.Address, cfg)
 	if err != nil {
 		_ = conn.Close()
@@ -104,6 +114,9 @@ func Dial(opts DialOptions) (*Client, error) {
 			return nil, he
 		}
 		return nil, mapDialError(err, opts.Address)
+	}
+	if opts.Dialer != nil {
+		_ = conn.SetDeadline(time.Time{})
 	}
 
 	c := &Client{
@@ -116,8 +129,17 @@ func Dial(opts DialOptions) (*Client, error) {
 	return c, nil
 }
 
-// dialTransport 建立 TCP 连接；支持 ProxyCommand 走跳板/代理。
+// dialTransport 建立 TCP 连接；优先级为 Dialer > ProxyCommand > 直连。
 func dialTransport(opts DialOptions, timeout time.Duration) (net.Conn, error) {
+	if opts.Dialer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		conn, err := opts.Dialer(ctx, opts.Address)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}
 	if strings.TrimSpace(opts.ProxyCommand) != "" {
 		return dialProxy(opts.ProxyCommand, opts.Address, timeout)
 	}
@@ -125,6 +147,39 @@ func dialTransport(opts DialOptions, timeout time.Duration) (net.Conn, error) {
 	if err != nil {
 		return nil, domain.NewError(domain.CodeNetwork,
 			fmt.Sprintf("无法连接到 %s，请检查地址、端口与网络", opts.Address), err)
+	}
+	return conn, nil
+}
+
+// DialTCP 在已建立的连接上打开一条到 address 的 direct-tcpip 通道。
+//
+// 这正是 OpenSSH `-W` 的客户端实现：通道里传输的是裸 TCP 字节流，
+// 下一跳的 SSH 握手在通道内完成，因此跳板机看不到任何明文内容。
+func (c *Client) DialTCP(ctx context.Context, address string) (net.Conn, error) {
+	if c == nil || c.ssh == nil {
+		return nil, domain.NewError(domain.CodeNetwork, "跳板机连接已关闭，无法建立通道", nil)
+	}
+	conn, err := c.ssh.DialContext(ctx, "tcp", address)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, domain.NewError(domain.CodeNetwork,
+				fmt.Sprintf("经跳板打开到 %s 的通道超时", address), err)
+		}
+		// 服务端拒绝时 x/crypto 会给出具体的 reason，直接翻译成可操作的提示。
+		var oe *ssh.OpenChannelError
+		if errors.As(err, &oe) {
+			switch oe.Reason {
+			case ssh.Prohibited:
+				return nil, domain.NewError(domain.CodeNetwork,
+					fmt.Sprintf("跳板机拒绝了到 %s 的通道：%s（常见原因是 sshd 设置了 AllowTcpForwarding no）",
+						address, oe.Message), err)
+			case ssh.ConnectionFailed:
+				return nil, domain.NewError(domain.CodeNetwork,
+					fmt.Sprintf("跳板机无法连接到 %s：%s", address, oe.Message), err)
+			}
+		}
+		return nil, domain.NewError(domain.CodeNetwork,
+			fmt.Sprintf("经跳板建立到 %s 的通道失败", address), err)
 	}
 	return conn, nil
 }

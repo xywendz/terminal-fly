@@ -14,6 +14,8 @@ const props = defineProps<{
   selected: boolean;
   /** 位于分组卡片内：缩进、引导线由父级负责，这里只换悬浮底色。 */
   inGroup?: boolean;
+  /** 跳板链路提示（如「经 bastion」）；空串表示直连。 */
+  jump?: string;
 }>();
 
 const emit = defineEmits<{
@@ -30,7 +32,9 @@ const emit = defineEmits<{
   <div
     class="host"
     :class="{ 'host--selected': props.selected, 'host--in-group': props.inGroup }"
-    :title="`${props.host.username}@${props.host.address}:${props.host.port} · 拖拽可移入分组，拖到空白处移到最外层`"
+    :title="`${props.host.username}@${props.host.address}:${props.host.port}${
+      props.jump ? ` · ${props.jump}` : ''
+    } · 拖拽可移入分组，拖到空白处移到最外层`"
     draggable="true"
     @click="emit('select', props.host)"
     @dblclick="emit('connect', props.host)"
@@ -39,7 +43,10 @@ const emit = defineEmits<{
   >
     <span class="host__dot" :style="{ background: props.host.color || 'var(--text-faint)' }" />
     <div class="host__main">
-      <div class="host__name truncate">{{ props.host.name }}</div>
+      <div class="host__name">
+        <span class="truncate">{{ props.host.name }}</span>
+        <Icon v-if="props.jump" name="link" :size="11" class="host__jump" />
+      </div>
       <div class="host__addr truncate">
         {{ props.host.username }}@{{ props.host.address }}
         <span v-if="hasRealTime(props.host.last_used_at)" class="faint">· {{ formatRelative(props.host.last_used_at) }}</span>
@@ -113,6 +120,16 @@ const emit = defineEmits<{
 .host__name {
   font-size: 12.5px;
   font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 跳板标记：只用颜色区分不够，图标本身已表达"经跳板"，颜色只是弱化。 */
+.host__jump {
+  color: var(--text-faint);
+  flex: none;
 }
 
 .host__addr {

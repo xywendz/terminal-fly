@@ -31,6 +31,8 @@ export interface Host {
   terminal_type: string;
   charset: string;
   proxy_command: string;
+  /** 前置跳板机的主机 ID，缺省表示直连；与 proxy_command 互斥。 */
+  jump_host_id?: string;
   tags: string[] | null;
   color: string;
   notes: string;
@@ -60,6 +62,7 @@ export interface HostDraft {
   terminal_type: string;
   charset: string;
   proxy_command: string;
+  jump_host_id: string;
   tags: string[] | null;
   color: string;
   notes: string;
@@ -175,6 +178,8 @@ export interface SessionInfo {
   started_at: string;
   ended_at?: string;
   exit_reason: string;
+  /** 本次会话经过的跳板机名称（拨号顺序）。 */
+  jump_hosts?: string[] | null;
   transferring: boolean;
 }
 

@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, toAppError } from "../api/client";
 import type { AuthMethod, Host, HostDraft, KeyMeta, TestHostResult } from "../api/types";
 import { useToastStore } from "../stores/toast";
+import { chainText, resolveJumpChain } from "../utils/jumpChain";
 import Icon from "./ui/Icon.vue";
 import Modal from "./ui/Modal.vue";
 
@@ -12,6 +13,8 @@ const props = defineProps<{
   host: Host | null;
   keys: KeyMeta[];
   groups: string[];
+  /** 全部主机，用于选择跳板机与预览链路。 */
+  hosts: Host[];
   /** 从分组右键菜单进入时，预填新建主机的分组。 */
   defaultGroup?: string;
 }>();
@@ -162,6 +165,37 @@ const needPassword = computed(
   () => form.value.auth_method === "password" || form.value.auth_method === "keyboard-interactive",
 );
 
+// ---------- 跳板机 ----------
+// 候选排除自己：指向自身一定是非法链路，没必要让用户先选再报错。
+const jumpCandidates = computed(() =>
+  props.hosts.filter((h) => h.id !== form.value.id && h.id !== props.host?.id),
+);
+
+/**
+ * 把表单草稿代入主机列表后再解析链路：用户改下拉的瞬间就能看到完整路径，
+ * 新建主机（尚无 ID）也能预览，不必先保存。
+ */
+const jumpPreview = computed(() => {
+  const draftId = form.value.id || "__draft__";
+  const self = {
+    id: draftId,
+    name: form.value.name.trim() || "该主机",
+    jump_host_id: form.value.jump_host_id,
+  };
+  const nodes = [...props.hosts.filter((h) => h.id !== form.value.id), self];
+  const chain = resolveJumpChain(nodes, self);
+  return {
+    error: chain.error,
+    text: chainText(chain.hops, self.name),
+    hops: chain.hops.length,
+  };
+});
+
+/** 跳板链与 ProxyCommand 语义冲突，保存会被后端拒绝，这里提前提示。 */
+const jumpProxyConflict = computed(
+  () => Boolean(form.value.jump_host_id) && Boolean(form.value.proxy_command.trim()),
+);
+
 function blankDraft(): HostDraft {
   return {
     id: "",
@@ -175,6 +209,7 @@ function blankDraft(): HostDraft {
     terminal_type: "xterm-256color",
     charset: "UTF-8",
     proxy_command: "",
+    jump_host_id: "",
     tags: [],
     color: COLORS[0],
     notes: "",
@@ -195,6 +230,7 @@ function toDraft(host: Host): HostDraft {
     terminal_type: host.terminal_type,
     charset: host.charset,
     proxy_command: host.proxy_command,
+    jump_host_id: host.jump_host_id ?? "",
     tags: host.tags ?? [],
     color: host.color,
     notes: host.notes,
@@ -313,6 +349,28 @@ async function save() {
           <label>端口</label>
           <input v-model.number="form.port" type="number" min="1" max="65535" />
         </div>
+      </div>
+
+      <div class="field">
+        <label>
+          跳板机
+          <span v-if="jumpProxyConflict" class="chip chip--danger">与 ProxyCommand 冲突</span>
+        </label>
+        <select v-model="form.jump_host_id">
+          <option value="">直连（不使用跳板机）</option>
+          <option v-for="h in jumpCandidates" :key="h.id" :value="h.id">
+            {{ h.group ? `${h.group} / ${h.name}` : h.name }}
+          </option>
+        </select>
+        <p v-if="jumpPreview.error" class="field-hint" style="color: var(--danger)">
+          {{ jumpPreview.error }}
+        </p>
+        <p v-else-if="jumpPreview.hops > 0" class="field-hint">
+          链路：{{ jumpPreview.text }}
+        </p>
+        <p v-else class="field-hint">
+          跳板机需先保存为一台主机；多级跳可在跳板机上继续设置跳板机。
+        </p>
       </div>
 
       <div class="field">

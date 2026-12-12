@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 
 import { useWorkspaceStore, type MainView } from "../stores/workspace";
 import type { Host, SessionInfo } from "../api/types";
+import { resolveJumpChain } from "../utils/jumpChain";
 import Icon from "./ui/Icon.vue";
 import HostRow from "./ui/HostRow.vue";
 import Modal from "./ui/Modal.vue";
@@ -50,6 +51,14 @@ function toggleGroup(group: string) {
 }
 
 function connectedCount(hostId: string) {  return props.sessions.filter((s) => s.host_id === hostId && s.status === "active").length;
+}
+
+/** 行上的跳板提示：只显示跳板段，完整链路留给 tooltip。 */
+function jumpHint(host: Host): string {
+  if (!host.jump_host_id) return "";
+  const chain = resolveJumpChain(props.hosts, host);
+  if (chain.error) return chain.error;
+  return `经 ${chain.hops.map((h) => h.name).join(" → ")}`;
 }
 
 // ---------- 分组折叠 ----------
@@ -442,6 +451,7 @@ function menuToggle(group: string) {
             :host="host"
             :connected="connectedCount(host.id)"
             :selected="selectedId === host.id"
+            :jump="jumpHint(host)"
             in-group
             @select="selectedId = $event.id"
             @connect="emit('connect', $event)"
@@ -464,6 +474,7 @@ function menuToggle(group: string) {
         :host="host"
         :connected="connectedCount(host.id)"
         :selected="selectedId === host.id"
+        :jump="jumpHint(host)"
         @select="selectedId = $event.id"
         @connect="emit('connect', $event)"
         @edit="emit('edit', $event)"

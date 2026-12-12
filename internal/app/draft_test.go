@@ -41,6 +41,7 @@ func TestHostDraftToHostCopiesEditableFields(t *testing.T) {
 		TerminalType: "xterm-256color",
 		Charset:      "UTF-8",
 		ProxyCommand: "nc %h %p",
+		JumpHostID:   "h0",
 		Tags:         []string{"db"},
 		Color:        "#22d3ee",
 		Notes:        "只读",
@@ -61,6 +62,9 @@ func TestHostDraftToHostCopiesEditableFields(t *testing.T) {
 	}
 	if host.ProxyCommand != draft.ProxyCommand || host.Notes != draft.Notes || host.Color != draft.Color {
 		t.Fatalf("附加字段未搬运: %+v", host)
+	}
+	if host.JumpHostID != draft.JumpHostID {
+		t.Fatalf("跳板机字段未搬运: %+v", host)
 	}
 	if len(host.Tags) != 1 || host.Tags[0] != "db" {
 		t.Fatalf("标签未搬运: %+v", host.Tags)
