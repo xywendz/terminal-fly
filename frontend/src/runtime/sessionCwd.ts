@@ -23,6 +23,11 @@ const resolvingHome = new Map<string, Promise<string>>();
 const oscBuffers = new Map<string, string>();
 
 const OSC7_PREFIX = "\u001b]7;";
+/**
+ * OSC 7 只可能在一段输出的尾部出现，且下方扫描窗口本就限制为 256 字符；
+ * 因此只需把 chunk 的最后这些字节转成字符串，避免对 64KB 大块逐字节拼串。
+ */
+const OSC_SCAN_TAIL = 256;
 
 /** 读取会话当前目录；未知时返回空串。 */
 export function getSessionCwd(sessionId: string): string {
@@ -140,8 +145,10 @@ function applyCd(sessionId: string, command: string): void {
 /** 从终端输出字节里识别 OSC 7 目录上报，支持跨 chunk 截断。 */
 export function trackTerminalOutput(sessionId: string, bytes: Uint8Array): void {
   let text = oscBuffers.get(sessionId) ?? "";
-  for (let i = 0; i < bytes.length; i += 1) text += String.fromCharCode(bytes[i]);
-  if (text.length > 256) text = text.slice(-256);
+  // 只处理尾部窗口：此前逐字节遍历整个 chunk（可达 64KB）再 slice 丢掉绝大部分。
+  const from = Math.max(0, bytes.length - OSC_SCAN_TAIL);
+  for (let i = from; i < bytes.length; i += 1) text += String.fromCharCode(bytes[i]!);
+  if (text.length > OSC_SCAN_TAIL) text = text.slice(-OSC_SCAN_TAIL);
 
   let cursor = 0;
   while (true) {

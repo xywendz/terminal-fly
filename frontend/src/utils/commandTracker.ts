@@ -90,10 +90,13 @@ export class CommandTracker {
    */
   observeOutput(bytes: Uint8Array): void {
     if (this.suspended) return;
-    const text = this.outputDecoder.decode(bytes, { stream: true }).replace(ANSI_RE, "");
+    // 必须先喂入全部字节以推进流式解码器（UTF-8 可能跨块），但 ANSI 剥离
+    // 与分行的正则只需作用于最终保留的 512 字符尾部，不必对整块输出做全局替换。
+    const text = this.outputDecoder.decode(bytes, { stream: true });
     this.outputTail = (this.outputTail + text).slice(-512);
 
-    const lines = this.outputTail.split("\n");
+    const visible = this.outputTail.replace(ANSI_RE, "");
+    const lines = visible.split("\n");
     const last = lines[lines.length - 1] ?? "";
     if (PASSWORD_PROMPT_RE.test(last)) {
       this.secretLinesRemaining = 1;

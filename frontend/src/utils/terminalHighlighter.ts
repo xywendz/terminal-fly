@@ -25,8 +25,12 @@ const COLORS: Record<TokenKind, string> = {
   file: "94", // 亮蓝：路径/文件名
 };
 
-const MAX_LINE = 4096;
 const MAX_TOKEN = 256;
+/** 提示符识别只需行尾一小段可见文本，保留长度上限远小于整行。 */
+const PROMPT_TAIL_MAX = 64;
+const PROMPT_TAIL_KEEP = 32;
+/** 可见字节超过此长度（异常长行/二进制碎片）时不再尝试提示符识别。 */
+const MAX_PROMPT_LINE = 4096;
 
 /** 行尾出现这些符号加空格，认为接下来是用户输入的命令行。 */
 const PROMPT_RE = /[$#%>❯›][ \t]+$/;
@@ -34,10 +38,6 @@ const PROMPT_RE = /[$#%>❯›][ \t]+$/;
 /** 只给常见扩展名着色，避免把版本号、日期、普通单词当成文件。 */
 const FILE_EXT_RE =
   /\.(?:ts|tsx|js|jsx|mjs|cjs|json|go|mod|sum|md|txt|rst|png|jpe?g|gif|svg|webp|pdf|zip|tar|gz|bz2|xz|sh|bash|ps1|bat|cmd|yml|yaml|toml|ini|conf|cfg|log|html?|css|scss|vue|db|sqlite3?|exe|dll|so|dylib|lock|env|gitignore)$/i;
-
-const decoder = new TextDecoder("utf-8");
-/** 提示符常带颜色重置码，识别前剔除 ANSI，避免行尾匹配失效。 */
-const ANSI_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\)|[@-_])/g;
 
 function isWhitespace(b: number): boolean {
   return b === 0x20 || b === 0x09;
@@ -57,7 +57,17 @@ function looksLikeFile(bytes: number[]): boolean {
 }
 
 export class TerminalHighlighter {
-  private line: number[] = [];
+  /**
+   * 行尾可见文本（已解码、已剔除 ANSI），只保留末尾 PROMPT_TAIL_KEEP 个字符。
+   * 提示符只在行尾匹配，因此维护这段有界尾部即可，无需每次空白字符都解码整行。
+   */
+  private visibleTail = "";
+  /** 可见文本的增量 UTF-8 解码器，处理跨 chunk 的多字节字符。 */
+  private readonly tailDecoder = new TextDecoder("utf-8");
+  /** 1 字节视图，避免逐字节 append 时反复分配 Uint8Array。 */
+  private readonly oneByte = new Uint8Array(1);
+  /** 当前行可见字符数，仅用于超过阈值后停止无意义的尾部累积。 */
+  private visibleCount = 0;
   /** 当前行已识别到提示符，后续 token 属于命令行。 */
   private inCommandLine = false;
   /** 命令行的第一个 token 已经着色。 */
@@ -73,7 +83,7 @@ export class TerminalHighlighter {
   private redraw = false;
 
   reset(): void {
-    this.line = [];
+    this.clearVisibleTail();
     this.inCommandLine = false;
     this.commandTokenSeen = false;
     this.token = [];
@@ -113,10 +123,8 @@ export class TerminalHighlighter {
       const end = this.escapeEnd(merged, 0);
       if (end < 0) {
         this.pendingEscape = merged;
-        for (const b of bytes) {
-          out.push(b);
-          this.appendLineByte(b);
-        }
+        // 转义序列不属于可见文本，不喂入 visibleTail。
+        for (const b of bytes) out.push(b);
         return Uint8Array.from(out);
       }
       // 上一块已经输出过 pendingEscape，这里只补发新到的那部分字节。
@@ -124,7 +132,6 @@ export class TerminalHighlighter {
       const emitFrom = oldLength;
       for (let i = emitFrom; i < end; i += 1) out.push(merged[i]!);
       this.recordSgr(merged, 0, end);
-      this.appendLine(merged, emitFrom, end);
       if (this.isCursorMove(merged, 0, end)) this.redraw = true;
       this.pendingEscape = [];
       start = end - oldLength;
@@ -139,15 +146,11 @@ export class TerminalHighlighter {
         if (end < 0) {
           // 序列被 chunk 截断：原样保留，等下一块补齐后再解析。
           this.pendingEscape = Array.from(bytes.slice(i));
-          for (let j = i; j < bytes.length; j += 1) {
-            out.push(bytes[j]!);
-            this.appendLineByte(bytes[j]!);
-          }
+          for (let j = i; j < bytes.length; j += 1) out.push(bytes[j]!);
           break;
         }
         for (let j = i; j < end; j += 1) out.push(bytes[j]!);
         this.recordSgr(bytes, i, end);
-        this.appendLine(bytes, i, end);
         if (this.isCursorMove(bytes, i, end)) this.redraw = true;
         i = end - 1;
         continue;
@@ -157,7 +160,7 @@ export class TerminalHighlighter {
         // LF：结束当前行。
         this.flushToken(out, true);
         out.push(b);
-        this.line = [];
+        this.clearVisibleTail();
         this.inCommandLine = false;
         this.commandTokenSeen = false;
         this.redraw = false;
@@ -170,7 +173,7 @@ export class TerminalHighlighter {
         // \r 回到行首：readline 会用「\r + 提示符 + 历史命令」重绘整行。
         // 不清状态的话重绘出的提示符不会被重新识别，召回的命令会被当成
         // 上一条命令的续行而着色错乱。
-        this.line = [];
+        this.clearVisibleTail();
         this.inCommandLine = false;
         this.commandTokenSeen = false;
         this.redraw = true;
@@ -180,7 +183,7 @@ export class TerminalHighlighter {
       if (isWhitespace(b)) {
         this.flushToken(out, true);
         out.push(b);
-        this.appendLineByte(b);
+        this.appendVisibleByte(b);
         this.detectPrompt();
         continue;
       }
@@ -188,12 +191,12 @@ export class TerminalHighlighter {
       if (this.redraw) {
         // readline 召回历史命令时只重写行尾的若干字符，并紧跟 CUP/EL 控制序列。
         // 这里原样逐字节写屏，既不缓存也不插入 SGR，避免最后几个字符错位。
-        this.appendLineByte(b);
+        this.appendVisibleByte(b);
         out.push(b);
         continue;
       }
 
-      this.appendLineByte(b);
+      this.appendVisibleByte(b);
 
       if (this.inCommandLine) {
         // 用户输入必须逐字节立即写屏。缓存到分隔符会导致字符要等空格/回车才显示。
@@ -272,19 +275,30 @@ export class TerminalHighlighter {
     this.sgr = params;
   }
 
-  private appendLine(bytes: ArrayLike<number>, start: number, end: number): void {
-    for (let i = start; i < end; i += 1) this.appendLineByte(bytes[i]!);
+  /** 逐字节累积"行尾可见文本"：流式解码多字节字符，只保留末尾一小段。 */
+  private appendVisibleByte(b: number): void {
+    this.oneByte[0] = b;
+    const decoded = this.tailDecoder.decode(this.oneByte, { stream: true });
+    if (decoded) {
+      this.visibleTail += decoded;
+      if (this.visibleTail.length > PROMPT_TAIL_MAX) {
+        this.visibleTail = this.visibleTail.slice(-PROMPT_TAIL_KEEP);
+      }
+    }
+    this.visibleCount += 1;
   }
 
-  private appendLineByte(b: number): void {
-    this.line.push(b);
-    if (this.line.length > MAX_LINE * 2) this.line = this.line.slice(-MAX_LINE);
+  /** 换行/回车/重置时清空可见尾部，并丢弃解码器里未凑齐的多字节残片。 */
+  private clearVisibleTail(): void {
+    this.visibleTail = "";
+    this.visibleCount = 0;
+    this.tailDecoder.decode();
   }
 
   private detectPrompt(): void {
-    if (this.inCommandLine || this.line.length === 0 || this.line.length > MAX_LINE) return;
-    const text = decoder.decode(Uint8Array.from(this.line)).replace(ANSI_RE, "");
-    if (PROMPT_RE.test(text)) {
+    // 只在行尾匹配，检查有界尾部即可；避免每次空白字符都解码整行 + 正则替换 ANSI。
+    if (this.inCommandLine || this.visibleTail.length === 0 || this.visibleCount > MAX_PROMPT_LINE) return;
+    if (PROMPT_RE.test(this.visibleTail)) {
       this.inCommandLine = true;
       this.commandTokenSeen = false;
       // 提示符重绘完成，后续输入恢复正常着色。
