@@ -76,11 +76,6 @@ const groupedHostCount = computed(() =>
   props.groups.reduce((total, group) => total + group.hosts.length, 0),
 );
 
-/** 一个分组都没有时，顶层连接不需要“未分组”这个标题。 */
-const showUngroupedSection = computed(
-  () => props.groups.length > 0 && props.ungroupedHosts.length > 0,
-);
-
 const listEmpty = computed(
   () => props.groups.length === 0 && props.ungroupedHosts.length === 0,
 );
@@ -463,11 +458,7 @@ function menuToggle(group: string) {
         </div>
       </section>
 
-      <!-- 未分组连接单独成区，避免看起来像最后一个分组的子项。 -->
-      <div v-if="showUngroupedSection" class="sidebar__divider">
-        <span>未分组 · {{ props.ungroupedHosts.length }}</span>
-      </div>
-
+      <!-- 顶层连接（无分组）直接铺在根层级，与分组平级，不单设“未分组”标题。 -->
       <HostRow
         v-for="host in props.ungroupedHosts"
         :key="host.id"
@@ -925,25 +916,6 @@ function menuToggle(group: string) {
 .sidebar__list--drop-root {
   outline: 1px dashed var(--accent);
   outline-offset: -3px;
-}
-
-/* 未分组区的分隔标题。 */
-.sidebar__divider {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 4px 6px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-faint);
-}
-
-.sidebar__divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--border);
 }
 
 .group-form {

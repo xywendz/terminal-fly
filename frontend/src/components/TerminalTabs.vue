@@ -627,18 +627,32 @@ function dotClass(session: SessionInfo): Record<string, boolean> {
   };
 }
 
+/**
+ * 点击菜单以外的任何位置都关掉它。
+ * 用捕获阶段的 pointerdown：xterm 等元素会在冒泡阶段拦掉 click/mousedown，
+ * 若只监听 window 的 click，点在终端上时菜单会关不掉；捕获阶段先于它们执行。
+ * 菜单内部由 .ctxmenu 命中判断放行，不影响菜单项点击。
+ */
+function onGlobalPointerDown(event: PointerEvent) {
+  if (!menu.value) return;
+  const target = event.target as Element | null;
+  if (target?.closest?.(".ctxmenu")) return;
+  closeMenu();
+}
+
 onMounted(() => {
-  // 点击/右键任何其它区域都关闭右键菜单；菜单内部已 stopPropagation。
-  window.addEventListener("click", closeMenu);
-  window.addEventListener("contextmenu", closeMenu);
+  window.addEventListener("pointerdown", onGlobalPointerDown, true);
   window.addEventListener("keydown", onMenuKeydown);
+  window.addEventListener("blur", closeMenu);
+  window.addEventListener("resize", closeMenu);
 });
 
 onBeforeUnmount(() => {
   clearHoverTimer();
-  window.removeEventListener("click", closeMenu);
-  window.removeEventListener("contextmenu", closeMenu);
+  window.removeEventListener("pointerdown", onGlobalPointerDown, true);
   window.removeEventListener("keydown", onMenuKeydown);
+  window.removeEventListener("blur", closeMenu);
+  window.removeEventListener("resize", closeMenu);
   window.removeEventListener("pointermove", onDividerMove);
   window.removeEventListener("pointerup", onDividerUp);
   window.removeEventListener("pointercancel", onDividerUp);
@@ -886,104 +900,106 @@ function onMenuKeydown(event: KeyboardEvent) {
       </div>
     </div>
 
-    <div v-if="menu" ref="menuEl" class="ctxmenu" :style="menuStyle" @click.stop>
-      <template v-if="menu.kind === 'tab'">
-        <template v-if="canReconnect(menu.id)">
-          <button class="ctxmenu__item" @click="reconnectTab(menu.id)">
-            <Icon name="refresh" :size="13" />
-            <span class="ctxmenu__text">重连</span>
+    <Teleport to="body">
+      <div v-if="menu" ref="menuEl" class="ctxmenu" :style="menuStyle" @click.stop>
+        <template v-if="menu.kind === 'tab'">
+          <template v-if="canReconnect(menu.id)">
+            <button class="ctxmenu__item" @click="reconnectTab(menu.id)">
+              <Icon name="refresh" :size="13" />
+              <span class="ctxmenu__text">重连</span>
+            </button>
+            <div class="ctxmenu__sep" />
+          </template>
+          <button class="ctxmenu__item" @click="closeTab(menu.id)">
+            <Icon name="x" :size="13" />
+            <span class="ctxmenu__text">关闭标签</span>
+            <span class="ctxmenu__shortcut">Ctrl+W</span>
           </button>
           <div class="ctxmenu__sep" />
-        </template>
-        <button class="ctxmenu__item" @click="closeTab(menu.id)">
-          <Icon name="x" :size="13" />
-          <span class="ctxmenu__text">关闭标签</span>
-          <span class="ctxmenu__shortcut">Ctrl+W</span>
-        </button>
-        <div class="ctxmenu__sep" />
-        <button class="ctxmenu__item" @click="splitTabIntoPane(menu.id, 'row')">
-          <Icon name="split-right" :size="13" />
-          <span class="ctxmenu__text">移到右侧新分屏</span>
-          <span class="ctxmenu__shortcut">Alt+Shift+→</span>
-        </button>
-        <button class="ctxmenu__item" @click="splitTabIntoPane(menu.id, 'col')">
-          <Icon name="split-down" :size="13" />
-          <span class="ctxmenu__text">移到下方新分屏</span>
-          <span class="ctxmenu__shortcut">Alt+Shift+↓</span>
-        </button>
-        <div class="ctxmenu__sep" />
-        <div class="ctxmenu__label">移动到分组</div>
-        <button
-          v-for="group in ws.tabGroups"
-          :key="group.id"
-          class="ctxmenu__item"
-          @click="moveTabTo(menu.id, group.id)"
-        >
-          <span class="ctxmenu__dot" :style="{ background: group.color }" />
-          <span class="ctxmenu__text truncate">{{ group.name }}</span>
-          <Icon
-            v-if="groupOf(menu.id) === group.id"
-            name="check"
-            :size="12"
-            :stroke="2.4"
-            class="ctxmenu__check"
-          />
-        </button>
-        <button class="ctxmenu__item" @click="moveTabTo(menu.id, '')">
-          <span class="ctxmenu__dot ctxmenu__dot--none" />
-          <span class="ctxmenu__text">未分组</span>
-          <Icon
-            v-if="!groupOf(menu.id)"
-            name="check"
-            :size="12"
-            :stroke="2.4"
-            class="ctxmenu__check"
-          />
-        </button>
-        <p v-if="ws.tabGroups.length === 0" class="ctxmenu__hint">
-          把标签拖到另一个标签正中间，即可自动成组
-        </p>
-        <div class="ctxmenu__sep" />
-        <button class="ctxmenu__item" @click="startRenameGroup(groupOf(menu.id))">
-          <Icon name="edit" :size="13" />
-          <span class="ctxmenu__text">重命名所在分组</span>
-        </button>
-      </template>
-      <template v-else>
-        <div class="ctxmenu__label truncate">标签分组「{{ groupById(menu.id)?.name ?? "" }}」</div>
-        <button class="ctxmenu__item" @click="startRenameGroup(menu.id)">
-          <Icon name="edit" :size="13" />
-          <span class="ctxmenu__text">重命名</span>
-        </button>
-        <button class="ctxmenu__item" @click="toggleHiddenFromMenu(menu.id)">
-          <Icon :name="isHidden(menu.id) ? 'chevron-down' : 'chevron-right'" :size="13" />
-          <span class="ctxmenu__text">{{ isHidden(menu.id) ? "展开该组" : "收起该组" }}</span>
-        </button>
-        <div class="ctxmenu__label">颜色</div>
-        <div class="ctxmenu__swatches">
+          <button class="ctxmenu__item" @click="splitTabIntoPane(menu.id, 'row')">
+            <Icon name="split-right" :size="13" />
+            <span class="ctxmenu__text">移到右侧新分屏</span>
+            <span class="ctxmenu__shortcut">Alt+Shift+→</span>
+          </button>
+          <button class="ctxmenu__item" @click="splitTabIntoPane(menu.id, 'col')">
+            <Icon name="split-down" :size="13" />
+            <span class="ctxmenu__text">移到下方新分屏</span>
+            <span class="ctxmenu__shortcut">Alt+Shift+↓</span>
+          </button>
+          <div class="ctxmenu__sep" />
+          <div class="ctxmenu__label">移动到分组</div>
           <button
-            v-for="color in TAB_GROUP_COLORS"
-            :key="color"
-            class="ctxmenu__swatch"
-            :class="{ 'ctxmenu__swatch--active': groupById(menu.id)?.color === color }"
-            :style="{ background: color }"
-            :title="color"
-            @click="setGroupColor(menu.id, color)"
-          />
-        </div>
-        <div class="ctxmenu__sep" />
-        <button class="ctxmenu__item ctxmenu__item--danger" @click="closeGroup(menu.leafId, menu.id)">
-          <Icon name="x" :size="13" />
-          <span class="ctxmenu__text">
-            关闭组内 {{ sessionsInGroup(menu.leafId, menu.id).length }} 个标签
-          </span>
-        </button>
-        <button class="ctxmenu__item" @click="deleteGroup(menu.id)">
-          <Icon name="trash" :size="13" />
-          <span class="ctxmenu__text">删除分组（标签保留）</span>
-        </button>
-      </template>
-    </div>
+            v-for="group in ws.tabGroups"
+            :key="group.id"
+            class="ctxmenu__item"
+            @click="moveTabTo(menu.id, group.id)"
+          >
+            <span class="ctxmenu__dot" :style="{ background: group.color }" />
+            <span class="ctxmenu__text truncate">{{ group.name }}</span>
+            <Icon
+              v-if="groupOf(menu.id) === group.id"
+              name="check"
+              :size="12"
+              :stroke="2.4"
+              class="ctxmenu__check"
+            />
+          </button>
+          <button class="ctxmenu__item" @click="moveTabTo(menu.id, '')">
+            <span class="ctxmenu__dot ctxmenu__dot--none" />
+            <span class="ctxmenu__text">未分组</span>
+            <Icon
+              v-if="!groupOf(menu.id)"
+              name="check"
+              :size="12"
+              :stroke="2.4"
+              class="ctxmenu__check"
+            />
+          </button>
+          <p v-if="ws.tabGroups.length === 0" class="ctxmenu__hint">
+            把标签拖到另一个标签正中间，即可自动成组
+          </p>
+          <div class="ctxmenu__sep" />
+          <button class="ctxmenu__item" @click="startRenameGroup(groupOf(menu.id))">
+            <Icon name="edit" :size="13" />
+            <span class="ctxmenu__text">重命名所在分组</span>
+          </button>
+        </template>
+        <template v-else>
+          <div class="ctxmenu__label truncate">标签分组「{{ groupById(menu.id)?.name ?? "" }}」</div>
+          <button class="ctxmenu__item" @click="startRenameGroup(menu.id)">
+            <Icon name="edit" :size="13" />
+            <span class="ctxmenu__text">重命名</span>
+          </button>
+          <button class="ctxmenu__item" @click="toggleHiddenFromMenu(menu.id)">
+            <Icon :name="isHidden(menu.id) ? 'chevron-down' : 'chevron-right'" :size="13" />
+            <span class="ctxmenu__text">{{ isHidden(menu.id) ? "展开该组" : "收起该组" }}</span>
+          </button>
+          <div class="ctxmenu__label">颜色</div>
+          <div class="ctxmenu__swatches">
+            <button
+              v-for="color in TAB_GROUP_COLORS"
+              :key="color"
+              class="ctxmenu__swatch"
+              :class="{ 'ctxmenu__swatch--active': groupById(menu.id)?.color === color }"
+              :style="{ background: color }"
+              :title="color"
+              @click="setGroupColor(menu.id, color)"
+            />
+          </div>
+          <div class="ctxmenu__sep" />
+          <button class="ctxmenu__item ctxmenu__item--danger" @click="closeGroup(menu.leafId, menu.id)">
+            <Icon name="x" :size="13" />
+            <span class="ctxmenu__text">
+              关闭组内 {{ sessionsInGroup(menu.leafId, menu.id).length }} 个标签
+            </span>
+          </button>
+          <button class="ctxmenu__item" @click="deleteGroup(menu.id)">
+            <Icon name="trash" :size="13" />
+            <span class="ctxmenu__text">删除分组（标签保留）</span>
+          </button>
+        </template>
+      </div>
+    </Teleport>
   </section>
 </template>
 
