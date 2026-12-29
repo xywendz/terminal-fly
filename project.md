@@ -41,10 +41,11 @@
 | F5 | GitHub 自动更新 | 启动检查 + 周期检查 + 手动检查；校验和验证；自动替换并重启 |
 | F6 | 终端分屏 | 左右 / 上下分屏，最多 4 个；分屏间切换焦点；分隔条可拖拽；关分屏不关会话 |
 | F7 | 跳板机穿透 | 选择已保存主机作为跳板；支持多级；逐跳指纹校验；传输/命令/测试连接一并穿透 |
+| F8 | Windows 本地 WSL | 在主机列表中选择已安装发行版，经 ConPTY 打开交互式终端；复用分屏/历史/收藏/批量/文件面板；详细设计见 `docs/wsl-design.md` |
 
 ### 2.2 非功能需求
 
-- **安全**：密码与私钥不得以明文落盘；主机指纹变化必须阻断连接。
+- **安全**：密码与私钥不得以明文落盘；主机指纹变化必须阻断连接；WSL 用户可控字段只作为独立 argv 传入，不拼 shell 命令。
 - **可靠**：高频写入（历史）不得影响配置读写；文件损坏不得拖垮全部数据。
 - **性能**：终端输入输出要有"跟手"的延迟感；`cat` 大文件不得卡死界面。
 - **可维护**：业务内核与界面解耦，核心解析逻辑可单元测试。
@@ -71,10 +72,19 @@
 └──────┬──────────────────────────────────┬────────────────────┘
        │                                  │
 ┌──────▼───────────────┐        ┌─────────▼────────────────────┐
-│ internal/sshx        │        │ internal/platform/*          │
-│ SSH 基础设施          │        │ jsonfile / store / credential│
-│ 拨号·会话·传输·密钥    │        │ 原子写 / 仓储 / 加密          │
+│ internal/sshx        │        │ internal/wslx (仅 Windows)    │
+│ SSH 基础设施          │        │ 发行版探测 · ConPTY 会话      │
+│ 拨号·会话·传输·密钥    │        │ tar 管道文件操作              │
 └──────┬───────────────┘        └─────────┬────────────────────┘
+       │        两者共用                   │
+       └────────────┬─────────────────────┘
+                    ▼
+        internal/termio（12ms / 64KB 输出合批）
+
+┌──────────────────────────────────────────────────────────────┐
+│ internal/platform/*  jsonfile / store / credential            │
+│ 原子写 / 仓储 / 加密（与 sshx、wslx 平级）                     │
+└───────────────────────────┬──────────────────────────────────┘
        │                                  │
 ┌──────▼──────────────────────────────────▼────────────────────┐
 │  internal/domain    实体 + 错误码（仅依赖标准库）               │
@@ -84,7 +94,7 @@
         internal/selfupdate    GitHub Release 更新配置
 ```
 
-**依赖方向单一**：`cmd → bridge → app → (sshx, platform) → domain`。
+**依赖方向单一**：`cmd → bridge → app → (sshx, wslx, termio, platform) → domain`。
 `domain` 不依赖任何外部库，因此可以被任意层引用而不会形成环。
 
 ### 3.2 目录结构
@@ -97,6 +107,8 @@ terminal-fly/
 │   ├── app/                   应用服务（用例）
 │   ├── bridge/                前端 JSON 门面 + Wails 服务注册
 │   ├── sshx/                  SSH 拨号、PTY 会话、SFTP 传输、密钥、scp 解析
+│   ├── wslx/                  Windows 本地 WSL：探测、ConPTY 会话、tar 管道文件操作
+│   ├── termio/                SSH 与 WSL 共用的终端输出合批
 │   ├── platform/
 │   │   ├── jsonfile/          原子 JSON 读写原语
 │   │   ├── store/             各数据文件的仓储
@@ -140,6 +152,8 @@ Folder ──ParentID──► Folder（自引用，构成目录树）
 | `ID` | 内部主键，`host_xxxxxxxx` |
 | `Name` | 显示名，全局唯一（保证 `scp` 命令与快速连接无歧义） |
 | `Group` | 分组名，界面按此聚合 |
+| `Kind` | `""`（兼容旧数据，等同 `ssh`）或 `wsl`；会话表 `SessionInfo.Kind` 同义 |
+| `WSLDistro` / `WSLUser` / `WSLDir` | 仅 `Kind=wsl` 有效：发行版名、可选用户、可选起始目录（空等同 `~`）；WSL 主机清空 SSH 专属字段且不保存凭证，`AddressString()` 返回 `wsl://<distro>` |
 | `AuthMethod` | `password` / `key` / `agent` / `keyboard-interactive` |
 | `KeyID` | 引用密钥元数据 |
 | `HasPassword` | 仅表示"凭证库里是否存了密码"，密码本身不在本结构 |
@@ -471,6 +485,14 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
 两者都没有时用 `RemoteHome` 作为基线，并补放基线就绪前的 `cd`。传输面板浏览目录
 时也会回写该目录，方便下次打开接着上次的位置。
 
+**WSL 文件面板（仅 Windows）**：WSL 主机不走 SFTP，而是复用同一套传输任务/进度/取消机制，
+由 `internal/wslx` 经 `wsl.exe --exec` 直接调用具体 Linux 二进制：
+
+- 上传：Go 侧打 tar 流 → `tar -xf - -C <dir>`；下载：`tar -cf - -C <parent> <base>` → Go 侧解包
+- 目录列表：GNU `find -printf`（名称/类型/大小/权限/mtime，NUL 分隔），busybox 环境降级为 `ls -1Ap`
+- 保留 Unix 权限位与符号链接，比 UNC（`\\wsl$\`）直拷更完整；`scp` 命令与 `rz`/`sz` 对 WSL 不可用
+- 所有用户可控值经严格校验后作为独立 argv 传入，不拼 shell 命令；解包拒绝路径穿越
+
 **传输实现要点**
 
 - 目录传输先扫描统计总字节数，再逐文件复制，进度条才有正确的分母。
@@ -546,6 +568,26 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
   把本 exe 以 helper 模式重新拉起来做二进制替换的，那时父进程还活着，先做单实例
   检查会把 helper 当成"重复启动"踢掉，更新随之失败。
 
+### 6.9 Windows 本地 WSL 会话
+
+`OpenSession` 按 `Host.EffectiveKind()` 分流：SSH 走 `acquireClientChain → sshx.Client.NewShell`，
+WSL 走 `openWSLSession → wslx.NewSession`。两者统一实现 `terminalSession` 接口
+（`Write` / `Resize` / `Close`），因此会话池、连接日志、命令历史、批量执行等上层逻辑无需分支。
+
+```
+发行版发现：wsl.exe --list --quiet（UTF-16LE/UTF-8 解码）
+            + 注册表 HKCU\...\Lxss 补版本与默认发行版
+启动会话：  wsl.exe -d <distro> [-u <user>] --cd <dir>
+            └─ conpty.Start（ConPTY，真实 PTY 语义：resize / SIGWINCH / 全屏 TUI）
+                 └─ termio.Sink（12ms / 64KB 合批）→ terminal:data(base64)
+```
+
+- `rz`/`sz` 由 sshx 的 `TrzszFilter` 提供，WSL 会话不实现 `fileUploader`，
+  `UploadToSession` 对 WSL 返回明确错误；文件传输统一用 §6.6 的 tar 管道面板。
+- WSL 主机不能配跳板、也不能当跳板机；不支持下发公钥。
+- 非 Windows 平台由 `wslx_other.go` 同签名桩返回 `ErrUnsupported`，保证跨平台构建与测试。
+- 完整可行性论证、错误映射、安全设计与真机验收清单见 `docs/wsl-design.md`。
+
 ---
 
 ## 7. 接口设计
@@ -556,7 +598,7 @@ shell 提示里的 OSC 7（`ESC]7;file://...`）优先，本地输入的 `cd` / 
 
 | 分组 | 方法 |
 | --- | --- |
-| 元信息 | `Info` `Ping` |
+| 元信息 | `Info` `Ping` `WSLStatus` |
 | 主机 | `ListHosts` `GetHost` `SaveHost` `DeleteHost` `TestHost` `Groups` `CreateGroup` `RenameGroup` `DeleteGroup` |
 | 密钥 | `ListKeys` `GenerateKey` `ImportKey` `RenameKey` `KeyHosts` `DeleteKey(id, force)` `ExportKey` `CopyPublicKeyToHost` |
 | 收藏 | `ListFavorites` `SaveCommand` `DeleteCommand` `TouchCommand` `MoveCommand` `CreateFolder` `RenameFolder` `DeleteFolder` |
@@ -892,6 +934,7 @@ PaneNode = Leaf { id, tabs: string[], activeId }    // 一块区域：自己的�
 | 删除保护 | 密钥默认拒绝删除被引用的实例，界面二次确认后可强制删除并清除主机引用；删除目录不删除其中命令 |
 | 同步凭证 | 上传前用同步口令做 PBKDF2-SHA256 + AES-256-GCM 加密；口令只存本机凭证库；口令错误不覆盖远端密文 |
 | 数据目录覆盖 | 仅支持环境变量，避免被远端数据影响 |
+| WSL 参数与路径 | 发行版/用户/起始目录/远端路径严格白名单校验；经 `--exec` 独立 argv 传给具体 Linux 二进制，不拼 shell；解包拒绝 `..` 与绝对路径穿越 |
 
 **已知风险**：非 Windows 平台在未设置 `TERMINAL_FLY_MASTER_KEY` 时使用"主机名 +
 用户目录"派生密钥，能防随手翻看，但挡不住拿到同机同用户的攻击者。生产环境
@@ -969,6 +1012,8 @@ git push origin v1.0.0
 | 终端渲染 | xterm.js | 事实标准，ANSI/鼠标/链接/选择都成熟 | 打包体积约 480KB |
 | lrzsz | trzsz-go | 成熟的 zmodem/trzsz 实现（Tabby 等在用），省去自研协议 | 上传走它自带的系统对话框 |
 | 文件传输 | SFTP | 与 OpenSSH 9.0+ 的 scp 实现一致；能顺带做目录浏览 | 不支持旧 scp-only 服务端 |
+| Windows 本地 WSL | ConPTY + `wsl.exe`（见 `docs/wsl-design.md`） | 真 PTY 语义，复用现有 Host 列表与会话能力，零新增依赖 | 仅 Windows 10 1809+；不支持 WSL 内 `rz`/`sz` 与 `scp` 命令 |
+| WSL 文件面板 | `wsl.exe --exec` + tar 管道 | 保留 Unix 权限/符号链接，避免 UNC 直拷的语义损失 | 每次操作拉起一次 `wsl.exe`，WSL2 冷启动有等待 |
 | 凭证加密 | DPAPI / AES-GCM | 无主密码负担；Windows 零依赖 | 换系统用户后旧密文不可解 |
 | 配置存储 | 分文件 JSON | 简单、可读、易备份；高频写入互不干扰 | 数据量大时不如 SQLite |
 | 前端调用 | `Call.ByName` 手写封装 | 免去代码生成步骤，类型集中在一处 | 方法名改动需同步两处 |
@@ -995,6 +1040,7 @@ git push origin v1.0.0
 5. 分屏最多 4 个，布局与标签分组都不跨重启保留；区域只能在树里拆/合，不支持把区域拖到任意位置。
 6. 不支持端口转发、会话录制、SFTP 断点续传。
 7. 跳板机链路最多 4 级；跳板机若只允许交互式 OTP 无法完成认证；`AllowTcpForwarding no` 的 sshd 不能作为跳板。
+8. 本地 WSL 仅 Windows 10 1809+ 可用，需已安装发行版；不支持 WSL 内 `rz`/`sz`、`scp` 命令、跳板机与 WSLg；跨设备同步后若目标机器没有同名发行版需重新选择。
 
 ### 演进方向
 
@@ -1022,6 +1068,10 @@ git push origin v1.0.0
 
 - `internal/sshx/scpcmd_test.go`：上传/下载/多源/递归/端口/Windows 盘符/错误输入。
 - `internal/platform/store/store_test.go`：偏好归一化、读写一致性、空文件容错。
+- `internal/termio/sink_test.go`：12ms 合批、64KB 立即投递、Close 后不再投递。
+- `internal/wslx/{args,decode,parse,tarstream}_test.go`：命令行拼装与校验、UTF-16LE/UTF-8 解码、发行版与 find/ls 输出解析、tar 往返与路径穿越防护。
+- `internal/app/wsl_host_test.go`：WSL 主机保存/切换校验、凭证清理、跳板拒绝、测试连接与会话生命周期。
+- `internal/wslx/fs_windows_test.go`：Windows + 真实 WSL 集成测试；无可用发行版时自动跳过。
 
 ---
 
@@ -1029,7 +1079,7 @@ git push origin v1.0.0
 
 | 常量 | 值 | 位置 |
 | --- | --- | --- |
-| 终端输出合批窗口 | 12ms / 64KB | `sshx/session.go` |
+| 终端输出合批窗口 | 12ms / 64KB | `termio/sink.go`（SSH 与 WSL 共用） |
 | 进度上报间隔 | 120ms | `sshx/transfer.go` |
 | 拨号超时（单跳） | 20s | `app/hosts.go` |
 | 跳板链路总预算 | 60s | `app/hosts.go` |
@@ -1046,4 +1096,7 @@ git push origin v1.0.0
 | 窄区域收起分屏按钮 | 250px | `frontend/src/components/TerminalTabs.vue` |
 | 组名单双击判定窗口 | 220ms | `frontend/src/components/TerminalTabs.vue` |
 | 拖到标签中间成组区 | 中间 40% | `frontend/src/components/TerminalTabs.vue` |
+| WSL 管理命令超时 | 3s | `internal/wslx/wslx.go` |
+| WSL 文件操作 / 测试连接超时 | 30s | `internal/wslx/wslx.go` |
+| WSL 进度上报间隔 | 120ms | `internal/wslx/wslx.go` |
 | 分屏比例夹取 | 15% ~ 85% | `frontend/src/stores/panes.ts` |

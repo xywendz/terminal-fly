@@ -50,6 +50,15 @@ const target = computed(() => {
 });
 
 const canBrowse = computed(() => !!target.value);
+/** WSL 会话走 tar 管道文件面板，但不支持 scp 命令 / rz-sz。 */
+const isWSLTarget = computed(() => target.value?.kind === "wsl");
+
+function sessionSubtitle(session: SessionInfo): string {
+  if (session.kind === "wsl") {
+    return session.username ? `${session.username}@${session.address}` : session.address;
+  }
+  return `${session.username}@${session.address}`;
+}
 
 const selectedPaths = computed(() => Array.from(selected.value));
 
@@ -330,7 +339,7 @@ async function makeDir() {
 }
 
 async function runScp() {
-  if (!scpCommand.value.trim()) return;
+  if (isWSLTarget.value || !scpCommand.value.trim()) return;
   scpRunning.value = true;
   try {
     const result = await api.runScpCommand(scpCommand.value.trim());
@@ -394,7 +403,7 @@ function percent(task: TransferTask): number {
       <select v-model="targetSessionId" class="xfer__target">
         <option value="">选择会话</option>
         <option v-for="s in props.sessions" :key="s.id" :value="s.id">
-          {{ s.title }} ({{ s.username }}@{{ s.address }})
+          {{ s.title }} ({{ sessionSubtitle(s) }})
         </option>
       </select>
       <div class="spacer" />
@@ -441,7 +450,7 @@ function percent(task: TransferTask): number {
 
         <div v-if="!canBrowse" class="empty">
           <Icon name="server" :size="20" />
-          <p>请先打开一个终端会话<br />传输会复用该会话的 SSH 连接</p>
+          <p>请先打开一个终端会话<br />传输会复用该会话的连接</p>
         </div>
 
         <div v-else class="xfer__entries">
@@ -506,7 +515,7 @@ function percent(task: TransferTask): number {
           </button>
           <div class="spacer" />
           <span class="faint xfer__hint">
-            rz / sz 可直接在终端里使用
+            {{ isWSLTarget ? "WSL 会话通过 tar 管道传输" : "rz / sz 可直接在终端里使用" }}
           </span>
         </div>
       </div>
@@ -521,13 +530,24 @@ function percent(task: TransferTask): number {
             v-model="scpCommand"
             rows="2"
             class="mono"
-            placeholder="scp -r ./dist root@192.168.1.10:/var/www"
+            :disabled="isWSLTarget"
+            :placeholder="
+              isWSLTarget
+                ? 'WSL 主机请直接使用上方文件列表上传/下载'
+                : 'scp -r ./dist root@192.168.1.10:/var/www'
+            "
             spellcheck="false"
             @keydown.ctrl.enter="runScp"
           />
           <div class="xfer__scp-actions">
-            <span class="faint">Ctrl + Enter 执行</span>
-            <button class="btn btn--sm btn--primary" :disabled="scpRunning" @click="runScp">
+            <span class="faint">
+              {{ isWSLTarget ? "WSL 主机请直接使用上方文件列表上传/下载" : "Ctrl + Enter 执行" }}
+            </span>
+            <button
+              class="btn btn--sm btn--primary"
+              :disabled="scpRunning || isWSLTarget"
+              @click="runScp"
+            >
               {{ scpRunning ? "提交中…" : "执行" }}
             </button>
           </div>
@@ -740,6 +760,12 @@ function percent(task: TransferTask): number {
 .xfer__scp textarea {
   font-size: 11.5px;
   resize: vertical;
+}
+
+.xfer__scp textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  resize: none;
 }
 
 .xfer__scp-actions {

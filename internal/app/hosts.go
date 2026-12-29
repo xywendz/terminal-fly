@@ -12,6 +12,7 @@ import (
 	"github.com/xywendz/terminal-fly/internal/domain"
 	"github.com/xywendz/terminal-fly/internal/platform/credential"
 	"github.com/xywendz/terminal-fly/internal/sshx"
+	"github.com/xywendz/terminal-fly/internal/wslx"
 )
 
 // HostDraft 是前端提交的主机字段。
@@ -24,6 +25,7 @@ type HostDraft struct {
 	ID           string            `json:"id"`
 	Name         string            `json:"name"`
 	Group        string            `json:"group"`
+	Kind         domain.HostKind   `json:"kind"`
 	Address      string            `json:"address"`
 	Port         int               `json:"port"`
 	Username     string            `json:"username"`
@@ -33,10 +35,14 @@ type HostDraft struct {
 	Charset      string            `json:"charset"`
 	ProxyCommand string            `json:"proxy_command"`
 	// JumpHostID 指向前置跳板机；与 ProxyCommand 互斥。
-	JumpHostID string   `json:"jump_host_id"`
-	Tags       []string `json:"tags"`
-	Color      string   `json:"color"`
-	Notes      string   `json:"notes"`
+	JumpHostID string `json:"jump_host_id"`
+	// 以下三个字段仅 Kind == wsl 时有效。
+	WSLDistro string   `json:"wsl_distro"`
+	WSLUser   string   `json:"wsl_user"`
+	WSLDir    string   `json:"wsl_dir"`
+	Tags      []string `json:"tags"`
+	Color     string   `json:"color"`
+	Notes     string   `json:"notes"`
 }
 
 // ToHost 转换成领域实体，时间戳留空由保存逻辑填充。
@@ -45,6 +51,7 @@ func (d HostDraft) ToHost() domain.Host {
 		ID:           d.ID,
 		Name:         d.Name,
 		Group:        d.Group,
+		Kind:         d.Kind,
 		Address:      d.Address,
 		Port:         d.Port,
 		Username:     d.Username,
@@ -54,6 +61,9 @@ func (d HostDraft) ToHost() domain.Host {
 		Charset:      d.Charset,
 		ProxyCommand: d.ProxyCommand,
 		JumpHostID:   d.JumpHostID,
+		WSLDistro:    d.WSLDistro,
+		WSLUser:      d.WSLUser,
+		WSLDir:       d.WSLDir,
 		Tags:         d.Tags,
 		Color:        d.Color,
 		Notes:        d.Notes,
@@ -102,39 +112,66 @@ func (a *App) GetHost(id string) (domain.Host, error) {
 }
 
 // SaveHost 新增或更新主机，并同步凭证。
+//
+// 按 Kind 分流校验：SSH 主机保持原有规则；WSL 主机只校验发行版/用户/起始目录，
+// 并清空 SSH 专属字段（地址、端口、用户名、认证、密钥、跳板、ProxyCommand）。
 func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 	h := in.Host.ToHost()
 	h.Name = strings.TrimSpace(h.Name)
+	h.Group = strings.TrimSpace(h.Group)
 	h.Address = strings.TrimSpace(h.Address)
 	h.Username = strings.TrimSpace(h.Username)
-	h.Group = strings.TrimSpace(h.Group)
 	h.JumpHostID = strings.TrimSpace(h.JumpHostID)
+	h.WSLDistro = strings.TrimSpace(h.WSLDistro)
+	h.WSLUser = strings.TrimSpace(h.WSLUser)
+	h.WSLDir = strings.TrimSpace(h.WSLDir)
+	h.Kind = h.EffectiveKind()
 
+	if h.Kind != domain.HostKindSSH && h.Kind != domain.HostKindWSL {
+		return domain.Host{}, domain.Errorf(domain.CodeInvalid, "不支持的连接类型: %s", h.Kind)
+	}
 	if h.Name == "" {
 		return domain.Host{}, domain.NewError(domain.CodeInvalid, "主机名称不能为空", nil)
 	}
-	if h.Address == "" {
-		return domain.Host{}, domain.NewError(domain.CodeInvalid, "主机地址不能为空", nil)
-	}
-	if h.Username == "" {
-		return domain.Host{}, domain.NewError(domain.CodeInvalid, "用户名不能为空", nil)
-	}
-	if h.Port <= 0 || h.Port > 65535 {
-		h.Port = 22
-	}
-	if h.AuthMethod == "" {
-		h.AuthMethod = domain.AuthPassword
-	}
-	switch h.AuthMethod {
-	case domain.AuthPassword, domain.AuthKey, domain.AuthAgent, domain.AuthKeyboard:
-	default:
-		return domain.Host{}, domain.Errorf(domain.CodeInvalid, "不支持的认证方式: %s", h.AuthMethod)
-	}
-	if h.AuthMethod == domain.AuthKey && h.KeyID == "" {
-		return domain.Host{}, domain.NewError(domain.CodeInvalid, "选择密钥认证时必须指定密钥", nil)
-	}
 	if h.TerminalType == "" {
 		h.TerminalType = "xterm-256color"
+	}
+
+	// 记录是否显式配置了跳板机：新建/编辑 WSL 主机时配跳板属于非法配置；
+	// 但从已有 SSH 主机切换为 WSL 时属于迁移，应当静默清理旧跳板字段。
+	explicitJump := h.IsWSL() && h.JumpHostID != ""
+	if h.IsWSL() {
+		if err := wslx.ValidateLaunch(h.WSLDistro, h.WSLUser, h.WSLDir); err != nil {
+			return domain.Host{}, err
+		}
+		// "~" 与空值同义，统一存空，避免界面与同步出现两种写法。
+		if h.WSLDir == "~" {
+			h.WSLDir = ""
+		}
+		h.Address, h.Port, h.Username = "", 0, ""
+		h.AuthMethod, h.KeyID, h.ProxyCommand, h.JumpHostID = "", "", "", ""
+	} else {
+		h.WSLDistro, h.WSLUser, h.WSLDir = "", "", ""
+		if h.Address == "" {
+			return domain.Host{}, domain.NewError(domain.CodeInvalid, "主机地址不能为空", nil)
+		}
+		if h.Username == "" {
+			return domain.Host{}, domain.NewError(domain.CodeInvalid, "用户名不能为空", nil)
+		}
+		if h.Port <= 0 || h.Port > 65535 {
+			h.Port = 22
+		}
+		if h.AuthMethod == "" {
+			h.AuthMethod = domain.AuthPassword
+		}
+		switch h.AuthMethod {
+		case domain.AuthPassword, domain.AuthKey, domain.AuthAgent, domain.AuthKeyboard:
+		default:
+			return domain.Host{}, domain.Errorf(domain.CodeInvalid, "不支持的认证方式: %s", h.AuthMethod)
+		}
+		if h.AuthMethod == domain.AuthKey && h.KeyID == "" {
+			return domain.Host{}, domain.NewError(domain.CodeInvalid, "选择密钥认证时必须指定密钥", nil)
+		}
 	}
 
 	hosts, err := a.hosts.Load()
@@ -150,11 +187,11 @@ func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 
 	nowTime := now()
 	isNew := h.ID == ""
+	var prev *domain.Host
 	if isNew {
 		h.ID = newID("host")
 		h.CreatedAt = nowTime
 	} else {
-		var prev *domain.Host
 		for i := range hosts {
 			if hosts[i].ID == h.ID {
 				prev = &hosts[i]
@@ -167,6 +204,9 @@ func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 		h.CreatedAt = prev.CreatedAt
 		h.LastUsedAt = prev.LastUsedAt
 	}
+	if explicitJump && (prev == nil || prev.IsWSL()) {
+		return domain.Host{}, domain.NewError(domain.CodeInvalid, "WSL 主机不支持跳板机", nil)
+	}
 	h.UpdatedAt = nowTime
 
 	// 跳板机链路校验：把新配置代入主机列表后跑一次解析，自引用、环、缺失、
@@ -175,28 +215,41 @@ func (a *App) SaveHost(in HostInput) (domain.Host, error) {
 		return domain.Host{}, err
 	}
 
-	// 凭证处理：先写凭证再写配置，避免配置显示"已保存密码"但实际没有。
-	if in.Password != nil {
-		if err := a.applySecret(credential.HostPasswordKey(h.ID), *in.Password); err != nil {
-			return domain.Host{}, err
+	if h.IsWSL() {
+		// WSL 主机不使用凭证；从 SSH 改为 WSL 时清理残留的密码/口令。
+		if prev != nil && !prev.IsWSL() {
+			if err := a.cred.Delete(credential.HostPasswordKey(h.ID)); err != nil {
+				return domain.Host{}, domain.NewError(domain.CodeInternal, "清除凭证失败", err)
+			}
+			_ = a.cred.Delete(credential.HostPassphraseKey(h.ID))
+			a.sync.NotifyLocalChange()
 		}
-		h.HasPassword = *in.Password != ""
-	}
-	if in.Passphrase != nil {
-		if err := a.applySecret(credential.HostPassphraseKey(h.ID), *in.Passphrase); err != nil {
-			return domain.Host{}, err
+		h.HasPassword = false
+		h.KeyHasPassphrase = false
+	} else {
+		// 凭证处理：先写凭证再写配置，避免配置显示"已保存密码"但实际没有。
+		if in.Password != nil {
+			if err := a.applySecret(credential.HostPasswordKey(h.ID), *in.Password); err != nil {
+				return domain.Host{}, err
+			}
+			h.HasPassword = *in.Password != ""
 		}
-		h.KeyHasPassphrase = *in.Passphrase != ""
-	}
-	// 已保存的密码状态需要以凭证库为准，避免前端只传了 Host 而丢失标记。
-	if in.Password == nil {
-		if _, err := a.cred.Get(credential.HostPasswordKey(h.ID)); err == nil {
-			h.HasPassword = true
+		if in.Passphrase != nil {
+			if err := a.applySecret(credential.HostPassphraseKey(h.ID), *in.Passphrase); err != nil {
+				return domain.Host{}, err
+			}
+			h.KeyHasPassphrase = *in.Passphrase != ""
 		}
-	}
-	if in.Passphrase == nil {
-		if _, err := a.cred.Get(credential.HostPassphraseKey(h.ID)); err == nil {
-			h.KeyHasPassphrase = true
+		// 已保存的密码状态需要以凭证库为准，避免前端只传了 Host 而丢失标记。
+		if in.Password == nil {
+			if _, err := a.cred.Get(credential.HostPasswordKey(h.ID)); err == nil {
+				h.HasPassword = true
+			}
+		}
+		if in.Passphrase == nil {
+			if _, err := a.cred.Get(credential.HostPassphraseKey(h.ID)); err == nil {
+				h.KeyHasPassphrase = true
+			}
 		}
 	}
 
@@ -292,6 +345,9 @@ func (a *App) TestHost(in HostInput) (TestHostResult, error) {
 	h := in.Host.ToHost()
 	if h.ID == "" {
 		h.ID = "test"
+	}
+	if h.IsWSL() {
+		return a.testWSLHost(h, start), nil
 	}
 	// 未提供密码时回退到已保存的凭证。
 	if in.Password != nil && *in.Password != "" {
@@ -565,6 +621,9 @@ func (a *App) dialHost(h domain.Host) (*sshx.Client, error) {
 // dialHostOver 建立到 h 的连接。parent 非 nil 时表示经跳板：传输层改为在
 // parent 上打开一条 direct-tcpip 通道，本机的 ProxyCommand 随之失效。
 func (a *App) dialHostOver(h domain.Host, in HostInput, parent *sshx.Client, timeout time.Duration) (*sshx.Client, error) {
+	if h.IsWSL() {
+		return nil, domain.NewError(domain.CodeInvalid, "该操作仅支持 SSH 主机", nil)
+	}
 	prefs, err := a.prefs.Load()
 	if err == nil {
 		a.verifier.SetPolicy(prefs.HostKeyPolicy)

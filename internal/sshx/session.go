@@ -3,20 +3,12 @@ package sshx
 import (
 	"io"
 	"sync"
-	"time"
 
 	"github.com/trzsz/trzsz-go/trzsz"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/xywendz/terminal-fly/internal/domain"
-)
-
-const (
-	// outputFlushDelay 是终端输出合批的时间窗口。SSH 一次读可能只有几十字节，
-	// 逐块走 IPC 会让渲染抖动，合批后既降低事件数量又保持"跟手"的延迟感。
-	outputFlushDelay = 12 * time.Millisecond
-	// outputMaxBatch 是单次事件的字节上限，防止 cat 大文件时一次塞爆前端。
-	outputMaxBatch = 64 * 1024
+	"github.com/xywendz/terminal-fly/internal/termio"
 )
 
 // ShellOptions 描述打开交互式 Shell 的参数。
@@ -40,7 +32,7 @@ type ShellOptions struct {
 //
 // 数据通路：
 //
-//	远端 stdout ──► TrzszFilter ──► outputSink ──► 前端（base64 字节流）
+//	远端 stdout ──► TrzszFilter ──► termio.Sink ──► 前端（base64 字节流）
 //	前端输入   ──► io.Pipe    ──► TrzszFilter ──► 远端 stdin
 //
 // 中间插入 TrzszFilter 使 rz/sz/trz/tsz 可以直接工作：过滤器会识别协议握手、
@@ -52,7 +44,7 @@ type Session struct {
 	sess   *ssh.Session
 	inputW *io.PipeWriter
 	filter *trzsz.TrzszFilter
-	sink   *outputSink
+	sink   *termio.Sink
 
 	mu     sync.Mutex
 	cols   int
@@ -102,7 +94,7 @@ func (c *Client) NewShell(id string, opts ShellOptions) (*Session, error) {
 	}
 
 	clientInR, clientInW := io.Pipe()
-	sink := newOutputSink(opts.OnData)
+	sink := termio.NewSink(opts.OnData)
 
 	options := trzsz.TrzszOptions{
 		TerminalColumns: int32(cols),
@@ -232,82 +224,6 @@ func (s *Session) Close() error {
 	s.filter.Close()
 	_ = s.inputW.Close()
 	_ = s.sess.Close()
-	return nil
-}
-
-// outputSink 是终端输出的合批出口。
-//
-// 它实现 io.WriteCloser 供 TrzszFilter 使用，Close 只是停止发送，
-// 不会关闭任何真实资源——过滤器的生命周期由会话自己管理。
-type outputSink struct {
-	mu     sync.Mutex
-	buf    []byte
-	timer  *time.Timer
-	emit   func([]byte)
-	closed bool
-}
-
-func newOutputSink(emit func([]byte)) *outputSink {
-	return &outputSink{emit: emit}
-}
-
-func (s *outputSink) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return len(p), nil
-	}
-	s.buf = append(s.buf, p...)
-	if len(s.buf) >= outputMaxBatch {
-		batch := s.buf
-		s.buf = nil
-		s.mu.Unlock()
-		s.deliver(batch)
-		return len(p), nil
-	}
-	if s.timer == nil {
-		s.timer = time.AfterFunc(outputFlushDelay, s.flush)
-	}
-	s.mu.Unlock()
-	return len(p), nil
-}
-
-func (s *outputSink) flush() {
-	s.mu.Lock()
-	s.timer = nil
-	if len(s.buf) == 0 || s.closed {
-		s.buf = nil
-		s.mu.Unlock()
-		return
-	}
-	batch := s.buf
-	s.buf = nil
-	s.mu.Unlock()
-	s.deliver(batch)
-}
-
-func (s *outputSink) deliver(batch []byte) {
-	if s.emit == nil || len(batch) == 0 {
-		return
-	}
-	// 复制一份，避免上层异步使用时与后续 Write 共享底层数组。
-	out := make([]byte, len(batch))
-	copy(out, batch)
-	s.emit(out)
-}
-
-func (s *outputSink) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
-	}
-	s.buf = nil
-	s.mu.Unlock()
 	return nil
 }
 

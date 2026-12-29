@@ -68,6 +68,10 @@ func (a *App) OpenSession(req OpenSessionRequest) (domain.SessionInfo, error) {
 		})
 	}
 
+	if host.IsWSL() {
+		return a.openWSLSession(host, req, id, logID, log, start)
+	}
+
 	log("info", fmt.Sprintf("开始连接 %s (%s@%s)", host.Name, host.Username, host.AddressString()))
 
 	client, release, chain, err := a.acquireClientChain(host, log, start)
@@ -171,6 +175,9 @@ func (a *App) OpenSession(req OpenSessionRequest) (domain.SessionInfo, error) {
 // 释放函数按获取的逆序归还每一跳的引用：先放目标，再逐跳放跳板。任一跳失败都会
 // 立即回滚已获取的前序跳，不留悬挂引用。
 func (a *App) acquireClientChain(h domain.Host, log logFunc, start time.Time) (*sshx.Client, func(), []domain.Host, error) {
+	if h.IsWSL() {
+		return nil, nil, nil, domain.NewError(domain.CodeInvalid, "该操作仅支持 SSH 主机", nil)
+	}
 	// 快路径：目标连接已在池中。此时链路早已建立好，既不需要再解析配置，
 	// 也不该去给跳板加引用——否则每开一个标签页都会给跳板多记一次引用。
 	// 链路配置即使已被改坏，也不影响复用一条活着的连接。
@@ -374,7 +381,7 @@ func (a *App) CloseSession(id string) error {
 	}
 	var (
 		info domain.SessionInfo
-		sess *sshx.Session
+		sess terminalSession
 	)
 	if ok {
 		info = entry.info
@@ -415,7 +422,7 @@ func (a *App) closeSessionsOfHost(hostID string) {
 func (a *App) WriteSession(id string, data []byte) error {
 	a.mu.Lock()
 	entry, ok := a.sessions[id]
-	var sess *sshx.Session
+	var sess terminalSession
 	if ok {
 		sess = entry.sess
 	}
@@ -430,7 +437,7 @@ func (a *App) WriteSession(id string, data []byte) error {
 func (a *App) ResizeSession(id string, cols, rows int) error {
 	a.mu.Lock()
 	entry, ok := a.sessions[id]
-	var sess *sshx.Session
+	var sess terminalSession
 	if ok {
 		entry.info.Cols, entry.info.Rows = cols, rows
 		sess = entry.sess
@@ -457,10 +464,12 @@ func (a *App) ListSessions() []domain.SessionInfo {
 }
 
 // UploadToSession 触发一次 rz/trz 上传（远端需已进入接收状态）。
+//
+// 仅 SSH 会话支持；WSL 会话不实现 fileUploader，返回明确提示。
 func (a *App) UploadToSession(id string, paths []string) error {
 	a.mu.Lock()
 	entry, ok := a.sessions[id]
-	var sess *sshx.Session
+	var sess terminalSession
 	if ok {
 		sess = entry.sess
 	}
@@ -468,7 +477,12 @@ func (a *App) UploadToSession(id string, paths []string) error {
 	if !ok || sess == nil {
 		return domain.Errorf(domain.CodeNotFound, "会话不存在或已关闭: %s", id)
 	}
-	return sess.UploadFiles(paths)
+	uploader, ok := sess.(fileUploader)
+	if !ok {
+		return domain.NewError(domain.CodeInvalid,
+			"当前会话不支持 rz/sz 传输（WSL 会话请使用传输面板，或直接在终端内使用 cp）", nil)
+	}
+	return uploader.UploadFiles(paths)
 }
 
 // SessionHost 返回会话对应的主机（供传输面板复用连接）。

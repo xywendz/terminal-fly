@@ -28,6 +28,7 @@ import type {
   LoginSession,
   TestHostResult,
   TransferTask,
+  WSLStatus,
 } from "./types";
 
 const SERVICE = "github.com/xywendz/terminal-fly/internal/bridge.Bridge";
@@ -91,6 +92,7 @@ export const api = {
   saveHost: (input: HostInput) => call<Host>("SaveHost", input),
   deleteHost: (id: string) => call<void>("DeleteHost", id),
   testHost: (input: HostInput) => call<TestHostResult>("TestHost", input),
+  wslStatus: () => call<WSLStatus>("WSLStatus"),
   groups: () => call<string[]>("Groups"),
   createGroup: (name: string) => call<string[]>("CreateGroup", name),
   renameGroup: (oldName: string, nextName: string) =>

@@ -13,8 +13,8 @@ import (
 )
 
 type refreshTestServers struct {
-	gist   *httptest.Server
-	oauth  *httptest.Server
+	gist      *httptest.Server
+	oauth     *httptest.Server
 	refreshed *int
 }
 

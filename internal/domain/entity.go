@@ -32,15 +32,33 @@ const (
 	HostKeyInsecure HostKeyPolicy = "insecure"
 )
 
-// Host 是一台可连接的 SSH 主机配置。
+// HostKind 描述主机的连接类型。空值等价于 ssh（兼容没有该字段的老数据）。
+type HostKind string
+
+const (
+	// HostKindSSH 通过 SSH 连接远端主机。
+	HostKindSSH HostKind = "ssh"
+	// HostKindWSL 通过 wsl.exe 打开本机 Windows Subsystem for Linux 会话。
+	HostKindWSL HostKind = "wsl"
+)
+
+// Host 是一台可连接的主机配置（SSH 主机或本机 WSL 发行版）。
 // 密码/私钥等敏感信息不落在这里，只保存凭证库中的引用键。
 type Host struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Group    string `json:"group,omitempty"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Group    string   `json:"group,omitempty"`
+	Kind     HostKind `json:"kind,omitempty"`
+	Address  string   `json:"address"`
+	Port     int      `json:"port"`
+	Username string   `json:"username"`
+
+	// 以下三个字段仅 Kind == wsl 时有效：
+	// WSLDistro 是发行版注册名（wsl.exe -d 的参数）；WSLUser 为空表示发行版默认用户；
+	// WSLDir 为空表示家目录（~）。
+	WSLDistro string `json:"wsl_distro,omitempty"`
+	WSLUser   string `json:"wsl_user,omitempty"`
+	WSLDir    string `json:"wsl_dir,omitempty"`
 
 	AuthMethod AuthMethod `json:"auth_method"`
 	// KeyID 指向 keys.json 中的密钥元数据（AuthMethod 为 key 时有效）。
@@ -74,8 +92,22 @@ type Host struct {
 	LastUsedAt time.Time `json:"last_used_at,omitzero"`
 }
 
-// AddressString 返回 host:port 形式的网络地址。
+// EffectiveKind 返回归一化后的连接类型：空值视为 ssh。
+func (h Host) EffectiveKind() HostKind {
+	if h.Kind == HostKindWSL {
+		return HostKindWSL
+	}
+	return HostKindSSH
+}
+
+// IsWSL 报告该主机是否是本机 WSL 发行版。
+func (h Host) IsWSL() bool { return h.Kind == HostKindWSL }
+
+// AddressString 返回 host:port 形式的网络地址；WSL 主机返回 wsl://<发行版>。
 func (h Host) AddressString() string {
+	if h.IsWSL() {
+		return "wsl://" + h.WSLDistro
+	}
 	port := h.Port
 	if port <= 0 {
 		port = 22
@@ -178,9 +210,11 @@ const (
 
 // SessionInfo 描述一个活动会话（不含任何凭证）。
 type SessionInfo struct {
-	ID         string        `json:"id"`
-	HostID     string        `json:"host_id"`
-	HostName   string        `json:"host_name"`
+	ID       string `json:"id"`
+	HostID   string `json:"host_id"`
+	HostName string `json:"host_name"`
+	// Kind 是会话类型（ssh | wsl），前端据此区分展示与能力入口。
+	Kind       HostKind      `json:"kind,omitempty"`
 	Address    string        `json:"address"`
 	Username   string        `json:"username"`
 	Title      string        `json:"title"`

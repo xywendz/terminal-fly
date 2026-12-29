@@ -3,6 +3,7 @@ package bridge
 import (
 	"github.com/xywendz/terminal-fly/internal/app"
 	"github.com/xywendz/terminal-fly/internal/domain"
+	"github.com/xywendz/terminal-fly/internal/wslx"
 )
 
 // ListHosts 返回全部主机配置。
@@ -44,6 +45,11 @@ func (b *Bridge) TestHost(in app.HostInput) (app.TestHostResult, error) {
 		return res, fail(err)
 	}
 	return res, nil
+}
+
+// WSLStatus 返回本机 WSL 可用性与发行版列表。
+func (b *Bridge) WSLStatus() wslx.Status {
+	return b.app.WSLStatus()
 }
 
 // Groups 返回主机分组列表。

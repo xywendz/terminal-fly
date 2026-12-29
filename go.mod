@@ -3,6 +3,7 @@ module github.com/xywendz/terminal-fly
 go 1.26.0
 
 require (
+	github.com/UserExistsError/conpty v0.1.4
 	github.com/google/uuid v1.6.0
 	github.com/pkg/sftp v1.13.9
 	github.com/trzsz/trzsz-go v1.2.0
@@ -13,7 +14,6 @@ require (
 )
 
 require (
-	github.com/UserExistsError/conpty v0.1.4 // indirect
 	github.com/adrg/xdg v0.5.3 // indirect
 	github.com/akavel/rsrc v0.10.2 // indirect
 	github.com/alexflint/go-scalar v1.2.0 // indirect

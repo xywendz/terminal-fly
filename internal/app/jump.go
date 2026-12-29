@@ -32,6 +32,9 @@ func chainOf(hosts []domain.Host, target domain.Host) ([]domain.Host, error) {
 		byID[h.ID] = h
 	}
 
+	if target.IsWSL() && target.JumpHostID != "" {
+		return nil, domain.NewError(domain.CodeInvalid, "WSL 主机不支持跳板机", nil)
+	}
 	// 目标主机自身同时配跳板链和 ProxyCommand 会语义冲突：ProxyCommand 描述的是
 	// "如何直连本机"，而跳板链已经接管了传输层。
 	if target.JumpHostID != "" && strings.TrimSpace(target.ProxyCommand) != "" {
@@ -57,6 +60,9 @@ func chainOf(hosts []domain.Host, target domain.Host) ([]domain.Host, error) {
 		if !ok {
 			return nil, domain.Errorf(domain.CodeInvalid,
 				"跳板机「%s」不存在，可能已被删除", next)
+		}
+		if hop.IsWSL() {
+			return nil, domain.Errorf(domain.CodeInvalid, "WSL 主机「%s」不能作为跳板机", hop.Name)
 		}
 		if hop.JumpHostID != "" && strings.TrimSpace(hop.ProxyCommand) != "" {
 			return nil, errJumpProxyConflict(hop.Name)

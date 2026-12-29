@@ -57,6 +57,23 @@ function jumpNamesOf(hosts: Host[], host: Host): string {
   return names.join(" ");
 }
 
+/** 搜索索引：WSL 主机也能按发行版名 / 用户名命中。 */
+function searchHaystack(hosts: Host[], host: Host, includeGroup: boolean): string {
+  return [
+    host.name,
+    host.address,
+    host.username,
+    includeGroup ? host.group : "",
+    host.wsl_distro ?? "",
+    host.wsl_user ?? "",
+    host.tags?.join(" ") ?? "",
+    jumpNamesOf(hosts, host),
+    host.kind === "wsl" ? "wsl" : "",
+  ]
+    .join(" ")
+    .toLowerCase();
+}
+
 export const useWorkspaceStore = defineStore("workspace", {
   state: (): WorkspaceState => ({
     ready: false,
@@ -93,12 +110,7 @@ export const useWorkspaceStore = defineStore("workspace", {
       const names = new Set<string>(keyword ? [] : state.groups);
 
       for (const host of state.hosts) {
-        if (keyword) {
-          const haystack = `${host.name} ${host.address} ${host.username} ${host.group} ${
-            host.tags?.join(" ") ?? ""
-          } ${jumpNamesOf(state.hosts, host)}`.toLowerCase();
-          if (!haystack.includes(keyword)) continue;
-        }
+        if (keyword && !searchHaystack(state.hosts, host, true).includes(keyword)) continue;
         // 无分组的连接不在这里生成伪分组，而是由 ungroupedHosts 直接铺在根层级。
         const group = host.group?.trim() ?? "";
         if (!group) continue;
@@ -119,12 +131,7 @@ export const useWorkspaceStore = defineStore("workspace", {
       return state.hosts.filter((host) => {
         if (host.group?.trim()) return false;
         if (!keyword) return true;
-        const haystack =
-          `${host.name} ${host.address} ${host.username} ${host.tags?.join(" ") ?? ""} ${jumpNamesOf(
-            state.hosts,
-            host,
-          )}`.toLowerCase();
-        return haystack.includes(keyword);
+        return searchHaystack(state.hosts, host, false).includes(keyword);
       });
     },
   },
@@ -200,6 +207,8 @@ export const useWorkspaceStore = defineStore("workspace", {
         id: host.id,
         name: host.name,
         group: next,
+        // 必须完整复制 WSL 字段，否则移动分组会把 WSL 主机打回 SSH。
+        kind: host.kind ?? "ssh",
         address: host.address,
         port: host.port,
         username: host.username,
@@ -209,6 +218,9 @@ export const useWorkspaceStore = defineStore("workspace", {
         charset: host.charset,
         proxy_command: host.proxy_command,
         jump_host_id: host.jump_host_id ?? "",
+        wsl_distro: host.wsl_distro ?? "",
+        wsl_user: host.wsl_user ?? "",
+        wsl_dir: host.wsl_dir ?? "",
         tags: host.tags,
         color: host.color,
         notes: host.notes,
@@ -420,12 +432,14 @@ export const useWorkspaceStore = defineStore("workspace", {
     async openSession(host: Host, cols = 120, rows = 32, replaceId = "") {
       const toast = useToastStore();
       const logId = `log_${Math.random().toString(36).slice(2, 10)}`;
+      const isWSL = host.kind === "wsl";
       const placeholder: SessionInfo = {
         id: logId,
         host_id: host.id,
         host_name: host.name,
-        address: host.address,
-        username: host.username,
+        kind: host.kind ?? "ssh",
+        address: isWSL ? `wsl://${host.wsl_distro ?? ""}` : host.address,
+        username: isWSL ? (host.wsl_user ?? "") : host.username,
         title: host.name,
         status: "connecting",
         cols: 0,

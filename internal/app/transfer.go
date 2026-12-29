@@ -10,7 +10,12 @@ import (
 
 	"github.com/xywendz/terminal-fly/internal/domain"
 	"github.com/xywendz/terminal-fly/internal/sshx"
+	"github.com/xywendz/terminal-fly/internal/wslx"
 )
+
+// progressFunc 是传输进度回调的统一签名：sshx.ProgressFunc 与 wslx.ProgressFunc
+// 都是它的具名类型，未具名的值可以直接传给两者。
+type progressFunc = func(done, total int64)
 
 // TransferRequest 描述一次文件传输。
 //
@@ -44,6 +49,8 @@ type RemoteListResult struct {
 }
 
 // Upload 上传本地文件/目录到远端目录。
+//
+// SSH 主机走 SFTP，WSL 主机走 wslx 的 tar 管道；任务模型与事件流完全一致。
 func (a *App) Upload(req TransferRequest) ([]domain.TransferTask, error) {
 	if len(req.LocalPaths) == 0 {
 		return nil, domain.NewError(domain.CodeInvalid, "请选择要上传的本地文件", nil)
@@ -52,7 +59,11 @@ func (a *App) Upload(req TransferRequest) ([]domain.TransferTask, error) {
 	if remoteDir == "" {
 		remoteDir = "."
 	}
-	client, release, err := a.acquireForTransfer(req.SessionID, req.HostID)
+	host, err := a.transferHost(req.SessionID, req.HostID)
+	if err != nil {
+		return nil, err
+	}
+	run, release, err := a.transferUploader(host)
 	if err != nil {
 		return nil, err
 	}
@@ -74,29 +85,11 @@ func (a *App) Upload(req TransferRequest) ([]domain.TransferTask, error) {
 			RemotePath: target,
 			Name:       filepath.Base(local),
 		}
-		tasks = append(tasks, a.runTransfer(task, func(prog sshx.ProgressFunc, cancel <-chan struct{}) error {
-			cl, err := sshx.NewSFTP(client)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = cl.Close() }()
-			return sshx.Upload(cl, local, target, sshx.TransferOptions{
-				Recursive: req.Recursive,
-				Progress:  prog,
-				Cancel:    cancel,
-			})
+		tasks = append(tasks, a.runTransfer(task, func(prog progressFunc, cancel <-chan struct{}) error {
+			return run(local, target, req.Recursive, prog, cancel)
 		}))
 	}
-	// 全部任务结束后释放连接引用。
-	go func() {
-		for {
-			time.Sleep(300 * time.Millisecond)
-			if a.transfersSettled(tasks) {
-				release()
-				return
-			}
-		}
-	}()
+	a.releaseWhenSettled(tasks, release)
 	return tasks, nil
 }
 
@@ -109,7 +102,11 @@ func (a *App) Download(req TransferRequest) ([]domain.TransferTask, error) {
 	if localDir == "" && req.LocalFile == "" {
 		return nil, domain.NewError(domain.CodeInvalid, "请指定本地保存目录", nil)
 	}
-	client, release, err := a.acquireForTransfer(req.SessionID, req.HostID)
+	host, err := a.transferHost(req.SessionID, req.HostID)
+	if err != nil {
+		return nil, err
+	}
+	run, release, err := a.transferDownloader(host)
 	if err != nil {
 		return nil, err
 	}
@@ -131,18 +128,82 @@ func (a *App) Download(req TransferRequest) ([]domain.TransferTask, error) {
 			RemotePath: remote,
 			Name:       path.Base(remote),
 		}
-		tasks = append(tasks, a.runTransfer(task, func(prog sshx.ProgressFunc, cancel <-chan struct{}) error {
-			cl, err := sshx.NewSFTP(client)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = cl.Close() }()
-			return sshx.Download(cl, remote, target, sshx.TransferOptions{
-				Recursive: req.Recursive,
+		tasks = append(tasks, a.runTransfer(task, func(prog progressFunc, cancel <-chan struct{}) error {
+			return run(remote, target, req.Recursive, prog, cancel)
+		}))
+	}
+	a.releaseWhenSettled(tasks, release)
+	return tasks, nil
+}
+
+// uploadFunc / downloadFunc 是两种后端的统一执行签名。
+type uploadFunc func(localPath, remotePath string, recursive bool, prog progressFunc, cancel <-chan struct{}) error
+type downloadFunc func(remotePath, localPath string, recursive bool, prog progressFunc, cancel <-chan struct{}) error
+
+// transferUploader 按主机类型返回上传执行函数与连接释放函数（WSL 无需释放）。
+func (a *App) transferUploader(host domain.Host) (uploadFunc, func(), error) {
+	if host.IsWSL() {
+		distro, user := host.WSLDistro, host.WSLUser
+		return func(localPath, remotePath string, recursive bool, prog progressFunc, cancel <-chan struct{}) error {
+			return wslx.Upload(distro, user, localPath, remotePath, wslx.TransferOptions{
+				Recursive: recursive,
 				Progress:  prog,
 				Cancel:    cancel,
 			})
-		}))
+		}, func() {}, nil
+	}
+	client, release, err := a.acquireClient(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(localPath, remotePath string, recursive bool, prog progressFunc, cancel <-chan struct{}) error {
+		cl, err := sshx.NewSFTP(client)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = cl.Close() }()
+		return sshx.Upload(cl, localPath, remotePath, sshx.TransferOptions{
+			Recursive: recursive,
+			Progress:  prog,
+			Cancel:    cancel,
+		})
+	}, release, nil
+}
+
+// transferDownloader 按主机类型返回下载执行函数与连接释放函数。
+func (a *App) transferDownloader(host domain.Host) (downloadFunc, func(), error) {
+	if host.IsWSL() {
+		distro, user := host.WSLDistro, host.WSLUser
+		return func(remotePath, localPath string, recursive bool, prog progressFunc, cancel <-chan struct{}) error {
+			return wslx.Download(distro, user, remotePath, localPath, wslx.TransferOptions{
+				Recursive: recursive,
+				Progress:  prog,
+				Cancel:    cancel,
+			})
+		}, func() {}, nil
+	}
+	client, release, err := a.acquireClient(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(remotePath, localPath string, recursive bool, prog progressFunc, cancel <-chan struct{}) error {
+		cl, err := sshx.NewSFTP(client)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = cl.Close() }()
+		return sshx.Download(cl, remotePath, localPath, sshx.TransferOptions{
+			Recursive: recursive,
+			Progress:  prog,
+			Cancel:    cancel,
+		})
+	}, release, nil
+}
+
+// releaseWhenSettled 等一批任务全部结束后归还连接引用。
+func (a *App) releaseWhenSettled(tasks []domain.TransferTask, release func()) {
+	if release == nil {
+		return
 	}
 	go func() {
 		for {
@@ -153,7 +214,6 @@ func (a *App) Download(req TransferRequest) ([]domain.TransferTask, error) {
 			}
 		}
 	}()
-	return tasks, nil
 }
 
 // transfersSettled 判断一批任务是否都已结束。
@@ -174,7 +234,7 @@ func (a *App) transfersSettled(tasks []domain.TransferTask) bool {
 }
 
 // runTransfer 启动一个异步传输任务，进度通过事件推送。
-func (a *App) runTransfer(task domain.TransferTask, fn func(sshx.ProgressFunc, <-chan struct{}) error) domain.TransferTask {
+func (a *App) runTransfer(task domain.TransferTask, fn func(progressFunc, <-chan struct{}) error) domain.TransferTask {
 	task.ID = newID("xfer")
 	task.Status = domain.TransferRunning
 	task.StartedAt = now()
@@ -306,8 +366,8 @@ func (a *App) ClearFinishedTransfers() {
 	}
 }
 
-// acquireForTransfer 优先复用会话连接，否则按主机新建连接。
-func (a *App) acquireForTransfer(sessionID, hostID string) (*sshx.Client, func(), error) {
+// transferHost 解析传输目标主机：优先会话所属主机，其次显式 host_id。
+func (a *App) transferHost(sessionID, hostID string) (domain.Host, error) {
 	host := domain.Host{}
 	if sessionID != "" {
 		if h, ok := a.sessionHost(sessionID); ok {
@@ -316,20 +376,43 @@ func (a *App) acquireForTransfer(sessionID, hostID string) (*sshx.Client, func()
 	}
 	if host.ID == "" {
 		if hostID == "" {
-			return nil, nil, domain.NewError(domain.CodeInvalid, "缺少会话或主机标识", nil)
+			return domain.Host{}, domain.NewError(domain.CodeInvalid, "缺少会话或主机标识", nil)
 		}
 		h, err := a.GetHost(hostID)
 		if err != nil {
-			return nil, nil, err
+			return domain.Host{}, err
 		}
 		host = h
+	}
+	return host, nil
+}
+
+// acquireForTransfer 优先复用会话连接，否则按主机新建 SSH 连接（仅 SSH 主机）。
+func (a *App) acquireForTransfer(sessionID, hostID string) (*sshx.Client, func(), error) {
+	host, err := a.transferHost(sessionID, hostID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := requireSSH(host, ""); err != nil {
+		return nil, nil, err
 	}
 	return a.acquireClient(host)
 }
 
-// ListRemote 浏览远端目录。
+// ListRemote 浏览远端目录（SSH 走 SFTP，WSL 走 wslx）。
 func (a *App) ListRemote(req RemoteListRequest) (RemoteListResult, error) {
-	client, release, err := a.acquireForTransfer(req.SessionID, req.HostID)
+	host, err := a.transferHost(req.SessionID, req.HostID)
+	if err != nil {
+		return RemoteListResult{}, err
+	}
+	if host.IsWSL() {
+		dir, entries, err := wslx.ListDir(host.WSLDistro, host.WSLUser, req.Path)
+		if err != nil {
+			return RemoteListResult{}, err
+		}
+		return RemoteListResult{Path: dir, Entries: entries}, nil
+	}
+	client, release, err := a.acquireClient(host)
 	if err != nil {
 		return RemoteListResult{}, err
 	}
@@ -356,7 +439,14 @@ func (a *App) ListRemote(req RemoteListRequest) (RemoteListResult, error) {
 
 // RemoteHome 返回远端 home 目录。
 func (a *App) RemoteHome(sessionID, hostID string) (string, error) {
-	client, release, err := a.acquireForTransfer(sessionID, hostID)
+	host, err := a.transferHost(sessionID, hostID)
+	if err != nil {
+		return "", err
+	}
+	if host.IsWSL() {
+		return wslx.Home(host.WSLDistro, host.WSLUser)
+	}
+	client, release, err := a.acquireClient(host)
 	if err != nil {
 		return "", err
 	}
@@ -371,7 +461,14 @@ func (a *App) RemoteHome(sessionID, hostID string) (string, error) {
 
 // RemoteMkdir 在远端创建目录。
 func (a *App) RemoteMkdir(req RemoteListRequest) error {
-	client, release, err := a.acquireForTransfer(req.SessionID, req.HostID)
+	host, err := a.transferHost(req.SessionID, req.HostID)
+	if err != nil {
+		return err
+	}
+	if host.IsWSL() {
+		return wslx.Mkdir(host.WSLDistro, host.WSLUser, req.Path)
+	}
+	client, release, err := a.acquireClient(host)
 	if err != nil {
 		return err
 	}
@@ -386,7 +483,14 @@ func (a *App) RemoteMkdir(req RemoteListRequest) error {
 
 // RemoteRemove 删除远端文件或空目录。
 func (a *App) RemoteRemove(req RemoteListRequest) error {
-	client, release, err := a.acquireForTransfer(req.SessionID, req.HostID)
+	host, err := a.transferHost(req.SessionID, req.HostID)
+	if err != nil {
+		return err
+	}
+	if host.IsWSL() {
+		return wslx.Remove(host.WSLDistro, host.WSLUser, req.Path)
+	}
+	client, release, err := a.acquireClient(host)
 	if err != nil {
 		return err
 	}
@@ -401,11 +505,11 @@ func (a *App) RemoteRemove(req RemoteListRequest) error {
 
 // ScpResult 是 scp 命令执行结果。
 type ScpResult struct {
-	Spec      string               `json:"spec"`
-	HostID    string               `json:"host_id"`
-	HostName  string               `json:"host_name"`
-	Upload    bool                 `json:"upload"`
-	Tasks     []domain.TransferTask `json:"tasks"`
+	Spec     string                `json:"spec"`
+	HostID   string                `json:"host_id"`
+	HostName string                `json:"host_name"`
+	Upload   bool                  `json:"upload"`
+	Tasks    []domain.TransferTask `json:"tasks"`
 }
 
 // RunScpCommand 执行一行 scp 风格命令。
@@ -420,6 +524,9 @@ func (a *App) RunScpCommand(command string) (ScpResult, error) {
 	}
 	host, err := a.resolveScpHost(spec)
 	if err != nil {
+		return ScpResult{}, err
+	}
+	if err := requireSSH(host, "scp 命令不支持 WSL 主机，请在传输面板中操作"); err != nil {
 		return ScpResult{}, err
 	}
 
@@ -500,7 +607,8 @@ func (a *App) resolveScpHost(spec sshx.ScpSpec) (domain.Host, error) {
 	}
 	var candidates []domain.Host
 	for _, h := range hosts {
-		if !strings.EqualFold(h.Address, spec.Remote.Host) {
+		// WSL 主机没有 user@host 语义，不参与 scp 匹配。
+		if h.IsWSL() || !strings.EqualFold(h.Address, spec.Remote.Host) {
 			continue
 		}
 		if spec.Remote.User != "" && !strings.EqualFold(h.Username, spec.Remote.User) {

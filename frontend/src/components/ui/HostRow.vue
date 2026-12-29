@@ -3,6 +3,7 @@
 //
 // 分组内的连接和顶层连接只差缩进/悬浮底色，其余（色点、地址、连接数、
 // 悬浮操作）完全一致，所以抽成组件，避免 Sidebar 里复制两份标记。
+import { computed } from "vue";
 import type { Host } from "../../api/types";
 import { formatRelative, hasRealTime } from "../../utils/format";
 import Icon from "./Icon.vue";
@@ -26,15 +27,35 @@ const emit = defineEmits<{
   dragstart: [event: DragEvent, host: Host];
   dragend: [];
 }>();
+
+const isWSL = computed(() => props.host.kind === "wsl");
+
+/** WSL 主机副标题：<user>@<distro> 或 <distro>；SSH 保持 user@address。 */
+const subtitle = computed(() => {
+  if (isWSL.value) {
+    const user = props.host.wsl_user?.trim() ?? "";
+    return user ? `${user}@${props.host.wsl_distro}` : props.host.wsl_distro ?? "wsl";
+  }
+  return `${props.host.username}@${props.host.address}`;
+});
+
+const tooltip = computed(() => {
+  if (isWSL.value) {
+    const user = props.host.wsl_user?.trim() || "默认";
+    const dir = props.host.wsl_dir?.trim() || "~";
+    return `WSL · ${props.host.wsl_distro} · 用户 ${user} · 目录 ${dir} · 拖拽可移入分组，拖到空白处移到最外层`;
+  }
+  return `${props.host.username}@${props.host.address}:${props.host.port}${
+    props.jump ? ` · ${props.jump}` : ""
+  } · 拖拽可移入分组，拖到空白处移到最外层`;
+});
 </script>
 
 <template>
   <div
     class="host"
     :class="{ 'host--selected': props.selected, 'host--in-group': props.inGroup }"
-    :title="`${props.host.username}@${props.host.address}:${props.host.port}${
-      props.jump ? ` · ${props.jump}` : ''
-    } · 拖拽可移入分组，拖到空白处移到最外层`"
+    :title="tooltip"
     draggable="true"
     @click="emit('select', props.host)"
     @dblclick="emit('connect', props.host)"
@@ -45,10 +66,11 @@ const emit = defineEmits<{
     <div class="host__main">
       <div class="host__name">
         <span class="truncate">{{ props.host.name }}</span>
-        <Icon v-if="props.jump" name="link" :size="11" class="host__jump" />
+        <span v-if="isWSL" class="host__tag">WSL</span>
+        <Icon v-else-if="props.jump" name="link" :size="11" class="host__jump" />
       </div>
       <div class="host__addr truncate">
-        {{ props.host.username }}@{{ props.host.address }}
+        {{ subtitle }}
         <span v-if="hasRealTime(props.host.last_used_at)" class="faint">· {{ formatRelative(props.host.last_used_at) }}</span>
       </div>
     </div>
@@ -130,6 +152,19 @@ const emit = defineEmits<{
 .host__jump {
   color: var(--text-faint);
   flex: none;
+}
+
+/* WSL 徽标与跳板图标位置互斥，统一放在名称右侧。 */
+.host__tag {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  color: var(--text-dim);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  letter-spacing: 0.02em;
 }
 
 .host__addr {

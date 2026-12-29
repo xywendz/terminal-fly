@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { api, toAppError } from "../api/client";
-import type { AuthMethod, Host, HostDraft, KeyMeta, TestHostResult } from "../api/types";
+import type { AuthMethod, Host, HostDraft, HostKind, KeyMeta, TestHostResult, WSLDistro, WSLStatus } from "../api/types";
 import { useToastStore } from "../stores/toast";
 import { chainText, resolveJumpChain } from "../utils/jumpChain";
 import Icon from "./ui/Icon.vue";
@@ -17,6 +17,8 @@ const props = defineProps<{
   hosts: Host[];
   /** 从分组右键菜单进入时，预填新建主机的分组。 */
   defaultGroup?: string;
+  /** 运行平台（windows/amd64 等），非 Windows 隐藏 WSL 选项。 */
+  platform?: string;
 }>();
 
 const emit = defineEmits<{
@@ -53,6 +55,75 @@ const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<TestHostResult | null>(null);
 const error = ref("");
+
+// ---------- 本地 WSL ----------
+const wslStatus = ref<WSLStatus | null>(null);
+const wslLoading = ref(false);
+const isWindows = computed(() => (props.platform ?? "").startsWith("windows"));
+const isWSL = computed(() => form.value.kind === "wsl");
+const distroOptions = computed<WSLDistro[]>(() => {
+  const list = wslStatus.value?.distros ?? [];
+  const current = form.value.wsl_distro.trim();
+  if (current && !list.some((d) => d.name === current)) {
+    return [{ name: current, version: 0, is_default: false, unavailable: true }, ...list];
+  }
+  return list;
+});
+
+async function refreshWSL() {
+  wslLoading.value = true;
+  try {
+    wslStatus.value = await api.wslStatus();
+  } catch (err) {
+    wslStatus.value = { available: false, reason: toAppError(err).message, distros: [] };
+  } finally {
+    wslLoading.value = false;
+  }
+}
+
+function switchKind(kind: HostKind) {
+  form.value.kind = kind;
+  error.value = "";
+  testResult.value = null;
+  if (kind === "wsl") {
+    // WSL 不使用 SSH 凭证、跳板与 ProxyCommand；切换时同步清掉，避免提交残留字段。
+    form.value.jump_host_id = "";
+    form.value.proxy_command = "";
+    password.value = "";
+    passphrase.value = "";
+    passwordDirty.value = false;
+    passphraseDirty.value = false;
+    hasSavedPassword.value = false;
+    keyHasPassphrase.value = false;
+    if (!wslStatus.value) void refreshWSL();
+  }
+}
+
+function onDistroChange() {
+  if (isNew.value && form.value.wsl_distro.trim() && !form.value.name.trim()) {
+    form.value.name = form.value.wsl_distro.trim();
+  }
+}
+
+function validateWSLForm(): boolean {
+  if (!isWSL.value) return true;
+  const distro = form.value.wsl_distro.trim();
+  const user = form.value.wsl_user.trim();
+  const dir = form.value.wsl_dir.trim();
+  if (!distro) {
+    error.value = "请选择 WSL 发行版";
+    return false;
+  }
+  if (user && !/^[A-Za-z_][A-Za-z0-9._-]{0,31}$/.test(user)) {
+    error.value = "用户名格式不正确";
+    return false;
+  }
+  if (dir && !/^(\/|~\/?)/.test(dir)) {
+    error.value = "起始目录须以 / 或 ~ 开头";
+    return false;
+  }
+  return true;
+}
 
 // ---------- 分组选择器 ----------
 // 原生 datalist 在 WebView2 里样式不可控，也不提供"新建分组"。
@@ -168,7 +239,9 @@ const needPassword = computed(
 // ---------- 跳板机 ----------
 // 候选排除自己：指向自身一定是非法链路，没必要让用户先选再报错。
 const jumpCandidates = computed(() =>
-  props.hosts.filter((h) => h.id !== form.value.id && h.id !== props.host?.id),
+  props.hosts.filter(
+    (h) => h.kind !== "wsl" && h.id !== form.value.id && h.id !== props.host?.id,
+  ),
 );
 
 /**
@@ -201,6 +274,7 @@ function blankDraft(): HostDraft {
     id: "",
     name: "",
     group: "",
+    kind: "ssh",
     address: "",
     port: 22,
     username: "",
@@ -210,6 +284,9 @@ function blankDraft(): HostDraft {
     charset: "UTF-8",
     proxy_command: "",
     jump_host_id: "",
+    wsl_distro: "",
+    wsl_user: "",
+    wsl_dir: "",
     tags: [],
     color: COLORS[0],
     notes: "",
@@ -222,6 +299,7 @@ function toDraft(host: Host): HostDraft {
     id: host.id,
     name: host.name,
     group: host.group,
+    kind: host.kind ?? "ssh",
     address: host.address,
     port: host.port,
     username: host.username,
@@ -231,6 +309,9 @@ function toDraft(host: Host): HostDraft {
     charset: host.charset,
     proxy_command: host.proxy_command,
     jump_host_id: host.jump_host_id ?? "",
+    wsl_distro: host.wsl_distro ?? "",
+    wsl_user: host.wsl_user ?? "",
+    wsl_dir: host.wsl_dir ?? "",
     tags: host.tags ?? [],
     color: host.color,
     notes: host.notes,
@@ -253,6 +334,7 @@ watch(
     passphraseDirty.value = false;
     testResult.value = null;
     error.value = "";
+    if (props.open && isWindows.value) void refreshWSL();
   },
   { immediate: true },
 );
@@ -260,8 +342,8 @@ watch(
 function buildInput() {
   return {
     host: { ...form.value, tags: parseTags(form.value.tags) },
-    password: passwordDirty.value ? password.value : null,
-    passphrase: passphraseDirty.value ? passphrase.value : null,
+    password: isWSL.value ? null : passwordDirty.value ? password.value : null,
+    passphrase: isWSL.value ? null : passphraseDirty.value ? passphrase.value : null,
   };
 }
 
@@ -290,6 +372,7 @@ function onPassphraseInput(value: string) {
 async function runTest() {
   error.value = "";
   testResult.value = null;
+  if (!validateWSLForm()) return;
   testing.value = true;
   try {
     testResult.value = await api.testHost(buildInput());
@@ -302,6 +385,7 @@ async function runTest() {
 
 async function save() {
   error.value = "";
+  if (!validateWSLForm()) return;
   saving.value = true;
   try {
     const saved = await api.saveHost(buildInput());
@@ -340,6 +424,33 @@ async function save() {
         </div>
       </div>
 
+      <div v-if="isWindows" class="field">
+        <label>连接类型</label>
+        <div class="segmented">
+          <button
+            type="button"
+            class="segmented__item"
+            :class="{ 'segmented__item--active': !isWSL }"
+            @click="switchKind('ssh')"
+          >
+            SSH 主机
+          </button>
+          <button
+            type="button"
+            class="segmented__item"
+            :class="{ 'segmented__item--active': isWSL }"
+            :disabled="!wslStatus?.available && !isWSL"
+            @click="switchKind('wsl')"
+          >
+            本地 WSL
+          </button>
+        </div>
+        <p v-if="!wslStatus?.available && !isWSL" class="field-hint">
+          {{ wslLoading ? "正在检测本机 WSL…" : wslStatus?.reason ?? "未检测到本机 WSL" }}
+        </p>
+      </div>
+
+      <template v-if="!isWSL">
       <div class="field-row">
         <div class="field field--grow">
           <label>地址 *</label>
@@ -452,6 +563,50 @@ async function save() {
         />
       </div>
 
+      </template>
+
+      <template v-else>
+        <div class="field">
+          <label>WSL 发行版 *</label>
+          <div class="input-row">
+            <select v-model="form.wsl_distro" @change="onDistroChange">
+              <option value="">请选择发行版</option>
+              <option v-for="d in distroOptions" :key="d.name" :value="d.name">
+                {{ d.name }}{{ d.is_default ? "（默认）" : "" }}{{
+                  d.version ? ` · WSL ${d.version}` : ""
+                }}{{ d.unavailable ? "（未检测到）" : "" }}
+              </option>
+            </select>
+            <button class="btn btn--sm" type="button" :disabled="wslLoading" @click="refreshWSL">
+              {{ wslLoading ? "检测中…" : "刷新" }}
+            </button>
+          </div>
+          <p v-if="wslStatus && !wslStatus.available" class="field-hint" style="color: var(--danger)">
+            {{ wslStatus.reason }}
+          </p>
+          <p v-else-if="(wslStatus?.distros.length ?? 0) === 0" class="field-hint">
+            未检测到已安装的发行版，请先执行 wsl --install
+          </p>
+          <p v-else class="field-hint">
+            本机 WSL 无需密码或密钥，直接使用发行版中的 Linux 用户身份。
+          </p>
+        </div>
+        <div class="field-row">
+          <div class="field field--grow">
+            <label>WSL 用户</label>
+            <input
+              v-model="form.wsl_user"
+              placeholder="留空使用发行版默认用户"
+              spellcheck="false"
+            />
+          </div>
+          <div class="field field--grow">
+            <label>起始目录</label>
+            <input v-model="form.wsl_dir" placeholder="~（默认家目录）" spellcheck="false" />
+          </div>
+        </div>
+      </template>
+
       <details class="advanced">
         <summary>高级选项</summary>
         <div class="advanced__body">
@@ -470,7 +625,7 @@ async function save() {
               />
             </div>
           </div>
-          <div class="field">
+          <div v-if="!isWSL" class="field">
             <label>ProxyCommand</label>
             <input
               v-model="form.proxy_command"

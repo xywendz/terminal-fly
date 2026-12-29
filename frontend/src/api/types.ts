@@ -2,6 +2,7 @@
 // 命名转换由 wails 的 JSON 序列化规则决定：Go 结构体 tag 为 snake_case，
 // 因此这里统一使用 snake_case 字段名。
 
+export type HostKind = "ssh" | "wsl";
 export type AuthMethod = "password" | "key" | "agent" | "keyboard-interactive";
 export type HostKeyPolicy = "strict" | "tofu" | "insecure";
 export type SessionStatus = "connecting" | "active" | "closed" | "error";
@@ -23,6 +24,7 @@ export interface Host {
   id: string;
   name: string;
   group: string;
+  kind?: HostKind;
   address: string;
   port: number;
   username: string;
@@ -33,6 +35,10 @@ export interface Host {
   proxy_command: string;
   /** 前置跳板机的主机 ID，缺省表示直连；与 proxy_command 互斥。 */
   jump_host_id?: string;
+  /** 以下三个字段仅 kind === "wsl" 时有效。 */
+  wsl_distro?: string;
+  wsl_user?: string;
+  wsl_dir?: string;
   tags: string[] | null;
   color: string;
   notes: string;
@@ -54,6 +60,7 @@ export interface HostDraft {
   id: string;
   name: string;
   group: string;
+  kind: HostKind;
   address: string;
   port: number;
   username: string;
@@ -63,6 +70,9 @@ export interface HostDraft {
   charset: string;
   proxy_command: string;
   jump_host_id: string;
+  wsl_distro: string;
+  wsl_user: string;
+  wsl_dir: string;
   tags: string[] | null;
   color: string;
   notes: string;
@@ -169,6 +179,7 @@ export interface SessionInfo {
   id: string;
   host_id: string;
   host_name: string;
+  kind?: HostKind;
   address: string;
   username: string;
   title: string;
@@ -316,4 +327,19 @@ export interface SyncEvent extends SyncStatus {
 
 export interface SyncAppliedEvent {
   missing_private_keys?: number;
+}
+
+/** 本机已安装的 WSL 发行版。unavailable 为前端编辑历史配置时的本地标记。 */
+export interface WSLDistro {
+  name: string;
+  version: number;
+  is_default: boolean;
+  unavailable?: boolean;
+}
+
+/** 后端 WSLStatus 的返回值。 */
+export interface WSLStatus {
+  available: boolean;
+  reason?: string;
+  distros: WSLDistro[];
 }

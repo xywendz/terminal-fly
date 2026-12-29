@@ -232,6 +232,9 @@ func (a *App) CopyPublicKeyToHost(hostID, keyID string) error {
 	if err != nil {
 		return err
 	}
+	if err := requireSSH(h, "WSL 主机不需要下发公钥"); err != nil {
+		return err
+	}
 	client, release, err := a.acquireClient(h)
 	if err != nil {
 		return err

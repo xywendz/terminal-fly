@@ -77,10 +77,23 @@ type App struct {
 	version string
 }
 
+// terminalSession 是 app 层对「一条交互式终端会话」的最小依赖。
+// SSH 会话（*sshx.Session）与本地 WSL 会话（*wslx.Session）都实现它。
+type terminalSession interface {
+	Write(data []byte) error
+	Resize(cols, rows int) error
+	Close() error
+}
+
+// fileUploader 是可选能力：仅 SSH 会话实现（rz/sz 上传）。
+type fileUploader interface {
+	UploadFiles(paths []string) error
+}
+
 type sessionEntry struct {
 	info domain.SessionInfo
 	// sess 在建立完成后才赋值，读写都需持有 App.mu。
-	sess    *sshx.Session
+	sess    terminalSession
 	host    domain.Host
 	release func()
 	// releaseOnce 保证连接引用只归还一次：会话可能在注册完成前就退出，

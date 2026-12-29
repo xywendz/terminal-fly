@@ -352,7 +352,11 @@ const paletteResults = computed(() => {
   const kw = paletteQuery.value.trim().toLowerCase();
   const list = kw
     ? ws.hosts.filter((h) =>
-        `${h.name} ${h.address} ${h.username} ${h.group}`.toLowerCase().includes(kw),
+        `${h.name} ${h.address} ${h.username} ${h.group} ${h.wsl_distro ?? ""} ${
+          h.wsl_user ?? ""
+        } ${h.kind === "wsl" ? "wsl" : ""}`
+          .toLowerCase()
+          .includes(kw),
       )
     : [...ws.hosts];
   // 按分组排序（组内保持原顺序），让列表显示顺序与键盘上下选择的顺序一致。
@@ -780,10 +784,25 @@ watch(
   },
 );
 
+/** 快速连接 / 下拉框里的一行地址；WSL 显示 user@<distro> 或 <distro>。 */
+function hostSubtitle(host: Host): string {
+  if (host.kind === "wsl") {
+    const user = host.wsl_user?.trim() ?? "";
+    return user ? `${user}@${host.wsl_distro}` : host.wsl_distro ?? "wsl";
+  }
+  return `${host.username}@${host.address}`;
+}
+
 const statusText = computed(() => {
   const active = ws.activeSession;
   if (!active) return "未连接";
-  return `${active.username}@${active.address} · ${active.cols}×${active.rows}`;
+  const label =
+    active.kind === "wsl"
+      ? active.username
+        ? `${active.username}@${active.address}`
+        : active.address
+      : `${active.username}@${active.address}`;
+  return `${label} · ${active.cols}×${active.rows}`;
 });
 </script>
 
@@ -998,6 +1017,7 @@ const statusText = computed(() => {
       :keys="keys"
       :groups="ws.groups"
       :hosts="ws.hosts"
+      :platform="ws.settings?.platform"
       :default-group="newHostGroup"
       @close="hostDialogOpen = false"
       @saved="onHostSaved"
@@ -1026,8 +1046,8 @@ const statusText = computed(() => {
       :title="pendingLeaf ? '选择连接' : '快速连接'"
       :subtitle="
         pendingLeaf
-          ? '从列表中选择一台主机打开会话，也可输入主机名或地址搜索'
-          : '输入主机名、地址或分组，回车连接'
+          ? '从列表中选择一台主机打开会话，也可输入主机名、地址或发行版搜索'
+          : '输入主机名、地址、发行版或分组，回车连接'
       "
       width="520px"
       @close="closePalette"
@@ -1056,7 +1076,8 @@ const statusText = computed(() => {
           >
             <span class="palette__dot" :style="{ background: item.host.color || 'var(--text-faint)' }" />
             <span class="palette__name truncate">{{ item.host.name }}</span>
-            <span class="palette__addr mono truncate">{{ item.host.username }}@{{ item.host.address }}</span>
+            <span v-if="item.host.kind === 'wsl'" class="palette__tag">WSL</span>
+            <span class="palette__addr mono truncate">{{ hostSubtitle(item.host) }}</span>
           </button>
         </template>
         <div v-if="paletteResults.length === 0" class="empty">
@@ -1421,6 +1442,17 @@ const statusText = computed(() => {
 .palette__name {
   flex: 1;
   min-width: 0;
+}
+
+.palette__tag {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--panel-3);
+  color: var(--text-dim);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
 }
 
 .palette__addr {
