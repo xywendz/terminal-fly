@@ -195,6 +195,7 @@ async function removeCommand(cmd: Command) {
   if (!ok) return;
   try {
     await api.deleteCommand(cmd.id);
+    if (expandedId.value === cmd.id) expandedId.value = null;
     await reload();
   } catch (err) {
     toast.error(toAppError(err).message);
@@ -265,9 +266,16 @@ async function run(cmd: Command, execute: boolean) {
   void api.touchCommand(cmd.id).catch(() => undefined);
 }
 
-function onCommandClick(cmd: Command) {
-  const execute = props.preferences?.click_behavior === "execute";
-  void run(cmd, execute);
+/** 展开的条目 ID；点击条目只展开/收起，不再直接向终端发送命令。 */
+const expandedId = ref<string | null>(null);
+
+function toggleExpand(cmd: Command) {
+  expandedId.value = expandedId.value === cmd.id ? null : cmd.id;
+}
+
+function folderNameOf(cmd: Command): string {
+  if (!cmd.folder_id) return "未分类";
+  return doc.value.folders.find((f) => f.id === cmd.folder_id)?.name ?? "未分类";
 }
 
 function openFolderDialog(parentId = "") {
@@ -350,38 +358,61 @@ async function copyCommand(cmd: Command) {
           v-for="cmd in visibleCommands"
           :key="cmd.id"
           class="cmd"
-          @click="onCommandClick(cmd)"
-          @dblclick="run(cmd, true)"
+          :class="{ 'cmd--expanded': expandedId === cmd.id }"
+          @click="toggleExpand(cmd)"
         >
-          <div class="cmd__main">
-            <div class="cmd__title">
-              <strong class="truncate">{{ cmd.name }}</strong>
-              <span v-if="cmd.usage_count > 0" class="chip">{{ cmd.usage_count }} 次</span>
+          <div class="cmd__row">
+            <div class="cmd__main">
+              <div class="cmd__title">
+                <Icon
+                  :name="expandedId === cmd.id ? 'chevron-down' : 'chevron-right'"
+                  :size="12"
+                  class="cmd__chevron"
+                />
+                <strong class="truncate">{{ cmd.name }}</strong>
+                <span v-if="cmd.usage_count > 0" class="chip">{{ cmd.usage_count }} 次</span>
+              </div>
+              <code class="cmd__code truncate">{{ cmd.command }}</code>
+              <div
+                v-if="cmd.description && expandedId !== cmd.id"
+                class="cmd__desc faint truncate"
+              >{{ cmd.description }}</div>
             </div>
-            <code class="cmd__code truncate">{{ cmd.command }}</code>
-            <div v-if="cmd.description" class="cmd__desc faint truncate">{{ cmd.description }}</div>
+            <div class="cmd__side">
+              <div class="cmd__actions">
+                <button class="icon-btn" title="编辑" @click.stop="openEditor(cmd)">
+                  <Icon name="edit" :size="15" />
+                </button>
+                <button class="icon-btn" title="复制" @click.stop="copyCommand(cmd)">
+                  <Icon name="copy" :size="15" />
+                </button>
+                <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeCommand(cmd)">
+                  <Icon name="trash" :size="15" />
+                </button>
+              </div>
+            </div>
           </div>
-          <div class="cmd__side">
-            <span
-              v-if="hasRealTime(cmd.last_used_at)"
-              class="faint cmd__time"
-              :title="formatDateTime(cmd.last_used_at)"
-            >{{ formatRelative(cmd.last_used_at) }}</span>
-            <div class="cmd__actions">
-              <button class="icon-btn" title="插入到终端" @click.stop="run(cmd, false)">
-                <Icon name="arrow-left" :size="13" />
+          <div v-if="expandedId === cmd.id" class="cmd__detail" @click.stop>
+            <pre class="cmd__full-code">{{ cmd.command }}</pre>
+            <p v-if="cmd.description" class="cmd__full-desc">{{ cmd.description }}</p>
+            <div class="cmd__meta">
+              <span class="chip">{{ folderNameOf(cmd) }}</span>
+              <span v-if="cmd.usage_count > 0" class="faint">使用 {{ cmd.usage_count }} 次</span>
+              <span
+                v-if="hasRealTime(cmd.last_used_at)"
+                class="faint"
+                :title="formatDateTime(cmd.last_used_at)"
+              >最近使用 {{ formatRelative(cmd.last_used_at) }}</span>
+            </div>
+            <div v-if="cmd.tags?.length" class="cmd__tags">
+              <span v-for="tag in cmd.tags" :key="tag" class="chip">{{ tag }}</span>
+            </div>
+            <div class="cmd__detail-actions">
+              <button class="btn btn--sm" @click="run(cmd, false)">
+                <Icon name="arrow-left" :size="13" /> 插入到终端
               </button>
-              <button class="icon-btn" title="执行" @click.stop="run(cmd, true)">
-                <Icon name="play" :size="13" />
-              </button>
-              <button class="icon-btn" title="复制" @click.stop="copyCommand(cmd)">
-                <Icon name="copy" :size="13" />
-              </button>
-              <button class="icon-btn" title="编辑" @click.stop="openEditor(cmd)">
-                <Icon name="edit" :size="13" />
-              </button>
-              <button class="icon-btn icon-btn--danger" title="删除" @click.stop="removeCommand(cmd)">
-                <Icon name="trash" :size="13" />
+              <button class="btn btn--sm btn--primary" @click="run(cmd, true)">
+                <Icon name="play" :size="13" /> 执行
               </button>
             </div>
           </div>
@@ -556,8 +587,7 @@ async function copyCommand(cmd: Command) {
 
 .cmd {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
   padding: 7px 8px;
   margin-bottom: 6px;
   border: 1px solid var(--border);
@@ -567,9 +597,16 @@ async function copyCommand(cmd: Command) {
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
-.cmd:hover {
+.cmd:hover,
+.cmd--expanded {
   border-color: var(--accent);
   box-shadow: var(--shadow-sm);
+}
+
+.cmd__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .cmd__main {
@@ -583,6 +620,11 @@ async function copyCommand(cmd: Command) {
   gap: 6px;
   font-size: 12.5px;
   margin-bottom: 2px;
+}
+
+.cmd__chevron {
+  flex-shrink: 0;
+  color: var(--text-faint);
 }
 
 .cmd__code {
@@ -609,25 +651,74 @@ async function copyCommand(cmd: Command) {
   flex-shrink: 0;
 }
 
-/* 窄栏里时间信息靠 title 查看，把横向空间让给命令本身。 */
-.cmd__time {
-  display: none;
-}
-
 .cmd__actions {
   display: flex;
-  gap: 1px;
+  gap: 2px;
   opacity: 0;
   transition: opacity 0.12s ease;
 }
 
-.cmd:hover .cmd__actions {
+.cmd:hover .cmd__actions,
+.cmd--expanded .cmd__actions {
   opacity: 1;
 }
 
+/* 右侧操作按钮适度放大，便于点击。 */
 .cmd__actions .icon-btn {
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
+}
+
+.cmd__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  cursor: default;
+  /* 全局禁用了文本选择，展开的命令内容需要支持鼠标拖选复制。 */
+  user-select: text;
+}
+
+.cmd__full-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  cursor: text;
+  user-select: text;
+}
+
+.cmd__full-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+  user-select: text;
+}
+
+.cmd__meta,
+.cmd__tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.cmd__detail-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .form {

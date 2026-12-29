@@ -225,6 +225,11 @@ export class TerminalHighlighter {
       }
     }
 
+    // 交互式问答（read、脚本提示等）的输入回显不带命令提示符，也不一定
+    // 紧跟空白/换行；若把 token 留到分隔符才写出，用户敲入的字符会一直
+    // 不可见。每个 chunk 结束时立即刷出，保证回显逐块即时上屏。
+    this.flushToken(out, true);
+
     return Uint8Array.from(out);
   }
 

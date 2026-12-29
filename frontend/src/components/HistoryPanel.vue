@@ -9,7 +9,8 @@ import { formatClock, formatDateTime } from "../utils/format";
 import Icon from "./ui/Icon.vue";
 
 const props = defineProps<{ hasSession: boolean; active: boolean }>();
-const emit = defineEmits<{ send: [command: string, execute: boolean] }>();
+// 历史条目只保留收藏/复制/删除；仍声明 send 事件以兼容外层绑定。
+defineEmits<{ send: [command: string, execute: boolean] }>();
 
 const toast = useToastStore();
 
@@ -183,14 +184,6 @@ function dayLabel(key: string): string {
   return key;
 }
 
-function send(command: string, execute: boolean) {
-  if (!props.hasSession) {
-    toast.warning("请先打开一个终端会话");
-    return;
-  }
-  emit("send", command, execute);
-}
-
 async function copy(command: string) {
   try {
     await navigator.clipboard.writeText(command);
@@ -289,26 +282,19 @@ async function clearAll() {
           v-for="entry in entries"
           :key="entry.id"
           class="hrow"
-          @dblclick="send(entry.command, false)"
         >
           <span class="hrow__time mono" :title="formatDateTime(entry.at)">{{ formatClock(entry.at) }}</span>
           <span v-if="entry.host_name" class="chip hrow__host">{{ entry.host_name }}</span>
           <code class="hrow__cmd truncate">{{ entry.command }}</code>
           <div class="hrow__actions">
-            <button class="icon-btn" title="插入到终端" @click="send(entry.command, false)">
-              <Icon name="arrow-left" :size="13" />
-            </button>
-            <button class="icon-btn" title="执行" @click="send(entry.command, true)">
-              <Icon name="play" :size="13" />
-            </button>
             <button class="icon-btn" title="收藏" @click="favorite(entry)">
-              <Icon name="star" :size="13" />
+              <Icon name="star" :size="15" />
             </button>
             <button class="icon-btn" title="复制" @click="copy(entry.command)">
-              <Icon name="copy" :size="13" />
+              <Icon name="copy" :size="15" />
             </button>
             <button class="icon-btn icon-btn--danger" title="删除" @click="remove(entry)">
-              <Icon name="trash" :size="13" />
+              <Icon name="trash" :size="15" />
             </button>
           </div>
         </div>
@@ -471,7 +457,7 @@ async function clearAll() {
 
 .hrow__actions {
   display: flex;
-  gap: 1px;
+  gap: 2px;
   opacity: 0;
   transition: opacity 0.1s ease;
 }
@@ -480,8 +466,9 @@ async function clearAll() {
   opacity: 1;
 }
 
+/* 功能按钮适度放大，便于点击。 */
 .hrow__actions .icon-btn {
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
 }
 </style>
